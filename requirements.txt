@@ -1,3 +1,5 @@
+anthropic
+claude-agent-sdk
 google-genai
 joblib
 json_repair

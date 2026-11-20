@@ -15,8 +15,6 @@
 import json
 from typing import Optional, Callable, Dict, Any
 
-from google.genai import types
-
 from utils.gemini_utils import (
     call_gemini_with_text_prompt,
     parse_gemini_json_results,
@@ -29,6 +27,12 @@ from utils.openai_utils import (
     parse_openai_json_results,
     get_openai_image_part_from_path,
 )
+from utils.claude_utils import (
+    call_claude_with_text_prompt,
+    call_claude_with_images,
+    call_claude_with_pdf,
+    parse_claude_json_results,
+)
 from utils.pdf_utils import load_paper
 
 
@@ -36,18 +40,37 @@ def identity_parse(response: str):
     return response
 
 
+# ==========================================
+# BACKEND SELECTION
+# ==========================================
+
+
+def _backend_for(model_name: str) -> str:
+    """Returns 'gemini' | 'openai' | 'anthropic' | 'claude_code'."""
+    name = model_name.lower()
+    if name.startswith("claude-code:"):
+        return "claude_code"
+    if name.startswith("claude-"):
+        return "anthropic"
+    if any(tok in name for tok in ("gpt", "o1", "o3")):
+        return "openai"
+    return "gemini"
+
+
 def get_llm_parser(model_name: str, return_json: bool = True) -> Callable:
     if not return_json:
         return identity_parse
-
-    if (
-        "gpt" in model_name.lower()
-        or "o1" in model_name.lower()
-        or "o3" in model_name.lower()
-    ):
+    backend = _backend_for(model_name)
+    if backend == "openai":
         return parse_openai_json_results
-    else:
-        return parse_gemini_json_results
+    if backend in ("anthropic", "claude_code"):
+        return parse_claude_json_results
+    return parse_gemini_json_results
+
+
+# ==========================================
+# UNIFIED ROUTER FUNCTIONS
+# ==========================================
 
 
 def call_llm_with_text_prompt(
@@ -58,9 +81,7 @@ def call_llm_with_text_prompt(
     return_json: bool = True,
     result_parsing_func: Optional[Callable] = None,
 ) -> Dict[str, Any]:
-    """
-    Unified function to call either Gemini or OpenAI models based on the model_name.
-    """
+    """Route a plain-text prompt to the backend selected by model_name."""
     parser = (
         result_parsing_func
         if result_parsing_func is not None
@@ -70,36 +91,38 @@ def call_llm_with_text_prompt(
     if generation_configs is None:
         generation_configs = {}
 
-    if (
-        "gpt" in model_name.lower()
-        or "o1" in model_name.lower()
-        or "o3" in model_name.lower()
-    ):
-        system_prompt = None
-        configs_for_openai = dict(generation_configs) if generation_configs else {}
-        if "system_instruction" in configs_for_openai:
-            system_prompt = configs_for_openai.pop("system_instruction")
-        if "temperature" in configs_for_openai:
-            configs_for_openai.pop("temperature")
+    backend = _backend_for(model_name)
 
-        response_dict = call_openai_models_with_text_prompt(
+    if backend == "openai":
+        configs = dict(generation_configs)
+        system_prompt = configs.pop("system_instruction", None)
+        configs.pop("temperature", None)
+        return call_openai_models_with_text_prompt(
             prompt=prompt,
             model_name=model_name,
-            generation_configs=configs_for_openai,
+            generation_configs=configs,
             result_parsing_func=parser,
             check_parsed_response_not_none=check_parsed_response_not_none,
             system_prompt=system_prompt,
         )
-        return response_dict
-    else:
-        response_dict = call_gemini_with_text_prompt(
+
+    if backend in ("anthropic", "claude_code"):
+        return call_claude_with_text_prompt(
             prompt=prompt,
             model_name=model_name,
             generation_configs=generation_configs,
             result_parsing_func=parser,
             check_parsed_response_not_none=check_parsed_response_not_none,
         )
-        return response_dict
+
+    # gemini (default)
+    return call_gemini_with_text_prompt(
+        prompt=prompt,
+        model_name=model_name,
+        generation_configs=generation_configs,
+        result_parsing_func=parser,
+        check_parsed_response_not_none=check_parsed_response_not_none,
+    )
 
 
 def call_llm_with_images(
@@ -111,9 +134,7 @@ def call_llm_with_images(
     return_json: bool = True,
     result_parsing_func: Optional[Callable] = None,
 ) -> Dict[str, Any]:
-    """
-    Unified function to call either Gemini or OpenAI models with images based on the model_name.
-    """
+    """Route a prompt + image paths to the backend selected by model_name."""
     parser = (
         result_parsing_func
         if result_parsing_func is not None
@@ -123,34 +144,26 @@ def call_llm_with_images(
     if generation_configs is None:
         generation_configs = {}
 
-    if (
-        "gpt" in model_name.lower()
-        or "o1" in model_name.lower()
-        or "o3" in model_name.lower()
-    ):
-        system_prompt = None
-        # Copy to avoid side-effects on caller's dictionary
-        configs_for_openai = dict(generation_configs) if generation_configs else {}
-        if "system_instruction" in configs_for_openai:
-            system_prompt = configs_for_openai.pop("system_instruction")
-        if "temperature" in configs_for_openai:
-            configs_for_openai.pop("temperature")
+    backend = _backend_for(model_name)
 
+    if backend == "openai":
+        configs = dict(generation_configs)
+        system_prompt = configs.pop("system_instruction", None)
+        configs.pop("temperature", None)
         content = [{"type": "text", "text": prompt}]
         for image_path in images:
             content.extend(get_openai_image_part_from_path(image_path))
-
-        response_dict = call_openai_models_with_content(
+        return call_openai_models_with_content(
             content=content,
             model_name=model_name,
-            generation_configs=configs_for_openai,
+            generation_configs=configs,
             result_parsing_func=parser,
             check_parsed_response_not_none=check_parsed_response_not_none,
             system_prompt=system_prompt,
         )
-        return response_dict
-    else:
-        response_dict = call_gemini_with_images(
+
+    if backend in ("anthropic", "claude_code"):
+        return call_claude_with_images(
             prompt=prompt,
             images=images,
             model_name=model_name,
@@ -158,7 +171,15 @@ def call_llm_with_images(
             result_parsing_func=parser,
             check_parsed_response_not_none=check_parsed_response_not_none,
         )
-        return response_dict
+
+    return call_gemini_with_images(
+        prompt=prompt,
+        images=images,
+        model_name=model_name,
+        generation_configs=generation_configs,
+        result_parsing_func=parser,
+        check_parsed_response_not_none=check_parsed_response_not_none,
+    )
 
 
 def call_llm_with_pdf(
@@ -171,52 +192,61 @@ def call_llm_with_pdf(
     return_json: bool = True,
     result_parsing_func: Optional[Callable] = None,
 ) -> Dict[str, Any]:
-    """
-    Unified function to evaluate a PDF.
-    Passes raw PDF bytes to Gemini, and extracted text to OpenAI.
-    """
+    """Route a PDF + prompt to the backend selected by model_name."""
     parser = (
         result_parsing_func
         if result_parsing_func is not None
         else get_llm_parser(model_name, return_json)
     )
 
-    if (
-        "gpt" in model_name.lower()
-        or "o1" in model_name.lower()
-        or "o3" in model_name.lower()
-    ):
+    backend = _backend_for(model_name)
+
+    if backend == "openai":
         paper_text = load_paper(pdf_path, min_size=100)
         full_prompt = f"Paper Content:\n{paper_text}\n\nTask:\n{prompt}"
-
-        generation_configs = {}
-        response_dict = call_openai_models_with_text_prompt(
+        return call_openai_models_with_text_prompt(
             prompt=full_prompt,
             model_name=model_name,
-            generation_configs=generation_configs,
+            generation_configs={},
             result_parsing_func=parser,
             check_parsed_response_not_none=check_parsed_response_not_none,
             system_prompt=system_instruction,
         )
-        return response_dict
-    else:
-        with open(pdf_path, "rb") as f:
-            pdf_bytes = f.read()
 
-        contents = [
-            types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
-            types.Part.from_text(text=prompt),
-        ]
-
-        generation_configs = {"temperature": temperature}
-        if system_instruction is not None:
+    if backend in ("anthropic", "claude_code"):
+        generation_configs: Dict[str, Any] = {"temperature": temperature}
+        if system_instruction:
             generation_configs["system_instruction"] = system_instruction
-
-        response_dict = call_gemini_with_contents(
-            contents=contents,
+        return call_claude_with_pdf(
+            pdf_path=pdf_path,
+            prompt=prompt,
             model_name=model_name,
             generation_configs=generation_configs,
             result_parsing_func=parser,
             check_parsed_response_not_none=check_parsed_response_not_none,
         )
-        return response_dict
+
+    # gemini: pass raw PDF bytes
+    try:
+        from google.genai import types  # type: ignore
+    except ImportError as exc:
+        raise ImportError("google-genai is required for Gemini PDF calls.") from exc
+
+    with open(pdf_path, "rb") as f:
+        pdf_bytes = f.read()
+
+    contents = [
+        types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
+        types.Part.from_text(text=prompt),
+    ]
+    generation_configs = {"temperature": temperature}
+    if system_instruction is not None:
+        generation_configs["system_instruction"] = system_instruction
+
+    return call_gemini_with_contents(
+        contents=contents,
+        model_name=model_name,
+        generation_configs=generation_configs,
+        result_parsing_func=parser,
+        check_parsed_response_not_none=check_parsed_response_not_none,
+    )
