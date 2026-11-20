@@ -18,6 +18,50 @@ import os
 import shutil
 from datetime import datetime
 
+# Default model per backend family
+_BACKEND_DEFAULTS = {
+    "gemini":      "gemini-3.1-pro-preview",
+    "openai":      "gpt-4o",
+    "anthropic":   "claude-sonnet-5-5",
+    "claude-code": "claude-code:sonnet",
+}
+
+
+def _check_credentials(backend: str) -> None:
+    """Fail fast if the credentials required by the chosen backend are missing."""
+    if backend == "gemini":
+        has_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("VERTEX_AI_PROJECT")
+        if not has_key:
+            print(
+                "Error: Gemini backend requires GEMINI_API_KEY or "
+                "VERTEX_AI_PROJECT + VERTEX_AI_LOCATION to be set."
+            )
+            sys.exit(1)
+    elif backend == "openai":
+        if not os.environ.get("OPENAI_API_KEY"):
+            print("Error: OpenAI backend requires OPENAI_API_KEY to be set.")
+            sys.exit(1)
+    elif backend == "anthropic":
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            print("Error: Anthropic backend requires ANTHROPIC_API_KEY to be set.")
+            sys.exit(1)
+    elif backend == "claude-code":
+        if shutil.which("claude") is None:
+            print(
+                "Error: Claude Code backend requires the 'claude' binary on PATH.\n"
+                "       Install and log in: https://claude.ai/code"
+            )
+            sys.exit(1)
+
+
+def _resolve_model(arg_value: str | None, backend: str | None) -> str:
+    """Return the effective model name: explicit arg wins, then backend default, then Gemini."""
+    if arg_value is not None:
+        return arg_value
+    if backend is not None:
+        return _BACKEND_DEFAULTS[backend]
+    return _BACKEND_DEFAULTS["gemini"]
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -50,14 +94,28 @@ def main():
         help="Filename of the experimental log within raw_materials. Default: experimental_log.md",
     )
     parser.add_argument(
+        "--backend",
+        choices=["gemini", "openai", "anthropic", "claude-code"],
+        default=None,
+        help=(
+            "LLM backend shortcut. Sets default model names and validates credentials. "
+            "Explicit --*_model_name flags always override this. "
+            "Choices: gemini (default), openai, anthropic, claude-code."
+        ),
+    )
+    parser.add_argument(
         "--writer_model_name",
-        default="gemini-3.1-pro-preview",
-        help="LLM for writer and literature agents.",
+        default=None,
+        help=(
+            "LLM for writer and literature agents. "
+            "Defaults to the backend's flagship model (e.g. gemini-3.1-pro-preview, "
+            "claude-sonnet-5-5, gpt-4o, claude-code:sonnet)."
+        ),
     )
     parser.add_argument(
         "--reflection_model_name",
-        default="gemini-3.1-pro-preview",
-        help="LLM for reflection agents.",
+        default=None,
+        help="LLM for reflection agents. Defaults to the same as --writer_model_name.",
     )
     parser.add_argument(
         "--research_cutoff",
@@ -72,8 +130,8 @@ def main():
     )
     parser.add_argument(
         "--plotting_model_name",
-        default="gemini-3.1-pro-preview",
-        help="LLM for the plotting agent.",
+        default=None,
+        help="LLM for the plotting agent. Defaults to the same as --writer_model_name.",
     )
     parser.add_argument(
         "--image_model_name",
@@ -88,6 +146,19 @@ def main():
     )
 
     args = parser.parse_args()
+
+    # Resolve effective model names (explicit flag > backend default > gemini default)
+    args.writer_model_name = _resolve_model(args.writer_model_name, args.backend)
+    args.reflection_model_name = _resolve_model(args.reflection_model_name, args.backend)
+    args.plotting_model_name = _resolve_model(args.plotting_model_name, args.backend)
+
+    # Fail fast if the chosen backend has no credentials/binary
+    if args.backend is not None:
+        _check_credentials(args.backend)
+    else:
+        # No --backend flag: infer backend from whatever model names ended up with
+        from utils.llm_backend_utils import _backend_for
+        _check_credentials(_backend_for(args.writer_model_name))
 
     if args.research_cutoff is None:
         args.research_cutoff = datetime.now().strftime("%Y-%m")
