@@ -60,6 +60,9 @@ def get_prompts(domain: str = "ai") -> dict:
             "section_writing": ss.section_writing_agent_prompt,
             "content_refinement": ss.content_refinement_agent_system_prompt,
             "reviewer_system": ss.reviewer_system_prompt,
+            # Keyword-based discovery returns some loosely related works; citing
+            # them to reach a quota produces misapplied citations.
+            "min_cite_ratio": 0.5,
             "meta_reviewer_system": ss.meta_reviewer_system_prompt,
         }
 
@@ -82,4 +85,5 @@ def get_prompts(domain: str = "ai") -> dict:
         "content_refinement": content_refinement_agent_system_prompt,
         "reviewer_system": None,
         "meta_reviewer_system": None,
+        "min_cite_ratio": 0.9,
     }

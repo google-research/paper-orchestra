@@ -32,6 +32,7 @@ SOCIAL_SCIENCE_STANDARDS = """
 
 1. Causal language must match the design.
    - Experiments (RCTs) and strong quasi-experiments (difference-in-differences, regression discontinuity, interrupted time series, instrumental variables, matched designs with stated assumptions) may use cautious causal language ("reduced", "the effect of"), and must state identifying assumptions.
+   - Matching and regression adjustment (e.g., propensity score matching) only account for MEASURED variables, so describe their results with associational language too ("was associated with a lower hazard"), and mention the remaining risk of unmeasured confounding.
    - Cross-sectional or correlational designs MUST use associational language ("was associated with", "predicted", "was related to"). Never write "caused", "led to", or "the effect of" for these designs.
 2. Report statistics completely, using only values found in `experimental_log.md`:
    - Coefficients with standard errors or 95% confidence intervals, p-values, and effect sizes (odds ratios, incidence rate ratios, standardized coefficients, Cohen's d, marginal effects) when given.
@@ -105,8 +106,8 @@ Prevent Citation Overlap: Strictly separate the scope of the Introduction from t
 Outline the remaining sections (Abstract, Data and Methods, Results, Discussion, Conclusion, optional Appendix) into a detailed structural plan.
 
 * Required subsections for quantitative studies, unless the template differs:
-    * Data and Methods: Data/Data Source; Sample (or Participants); Measures (Dependent Variable(s), Independent Variable(s), Control Variables); Analytic Strategy (model choice and why it fits the outcome, e.g., logistic regression for binary outcomes, negative binomial for over-dispersed counts, multilevel models for nested data; handling of missing data; robustness checks).
-    * Results: Descriptive Statistics (Table 1); Multivariate/Main Results; Supplementary or Robustness Analyses (if present in the log).
+    * Data and Methods: Data/Data Source; Sample (or Participants); Measures (Dependent Variable(s), Independent Variable(s), Control Variables); Analytic Strategy; and, whenever `idea.md` mentions ethics review, consent, or data agreements, an Ethics paragraph or subsection reporting exactly that information (model choice and why it fits the outcome, e.g., logistic regression for binary outcomes, negative binomial for over-dispersed counts, multilevel models for nested data; handling of missing data; robustness checks).
+    * Results: Descriptive Statistics (Table 1); Multivariate/Main Results presented in a regression table (Table 2) as well as in the text; Supplementary or Robustness Analyses (if present in the log, in a table when there are several estimates).
     * Discussion: Summary of Key Findings linked back to theory and hypotheses; Theoretical Implications; Policy and Practice Implications; Limitations and Future Research.
 * For qualitative studies, replace Measures/Analytic Strategy with Data Collection and Analytic Approach, and organize Results by themes.
 * Structural Hierarchy: If Subsection X.1 is created, X.2 is mandatory. Do not create orphaned subsections.
@@ -243,7 +244,7 @@ CITATION REQUIREMENTS (APA 7, biblatex):
 - Use `\\parencite{{key}}` for parenthetical citations, which render as (Smith, 2020). Combine several keys in one command: `\\parencite{{keyA,keyB}}`, which render as (Jones, 2019; Smith, 2020).
 - Use `\\textcite{{key}}` for narrative citations, which render as Smith (2020).
 - Do NOT use plain `\\cite{{}}`, numbered citations, or footnote citations.
-- You have access to the abstracts of {paper_count} collected works. You MUST cite at least {min_cite_paper_count} of them across the Introduction and Literature Review.
+- You have access to the abstracts of {paper_count} collected works. Aim to cite about {min_cite_paper_count} of them across the Introduction and Literature Review, but RELEVANCE COMES FIRST: cite a work only if its abstract directly supports the specific sentence where you cite it (same topic, and comparable population or setting when making empirical claims). Leave out works that are off-topic (e.g., a study of another country's prison system cited for U.S. statistics, or a critical theorist cited for a theory they critique). Never stretch a citation to reach a count.
 - Introduction: cite the size and consequences of the problem, key reviews, and the gap.
 - Literature Review: write a synthesis, not a list. Group studies by argument (e.g., "Several longitudinal studies find ... \\parencite{{A,B,C}}, whereas others ..."). Explain the theory in plain terms before reviewing tests of it. Note where findings are mixed and why (different samples, measures, designs).
 - Ensure every citation key corresponds exactly to a key in 'citation_checklist'.
@@ -312,6 +313,7 @@ CRITICAL INSTRUCTIONS:
    - Use `booktabs` (\\toprule, \\midrule, \\bottomrule); no vertical lines.
    - APA table layout: the table number and title go ABOVE the table via \\caption{{...}} placed before the tabular, in title case. Wrap the tabular in a `threeparttable` environment and put explanatory notes below it with the apa7 command `\\tablenote{{...}}` (placed after \\end{{tabular}}, inside the threeparttable; apa7 adds the italic "Note." label automatically, so do not type it), including significance markers (e.g., * p < .05, ** p < .01, *** p < .001) and what the values are (b, SE, OR, IRR, 95% CI).
    - Table 1 should normally present descriptive statistics for all study variables.
+   - The main multivariate model(s) MUST also be presented in a table (e.g., Table 2: estimates, SE or 95% CI, and effect sizes such as HR/OR/IRR for every variable reported in the log, with N and fit statistics in the note), not only in the text.
    - Report statistics in APA format: italicize statistical symbols (\\textit{{N}}, \\textit{{M}}, \\textit{{SD}}, \\textit{{b}}, \\textit{{SE}}, \\textit{{p}}, \\textit{{OR}}); no leading zero for values that cannot exceed 1 (p = .032, r = .21); two or three decimals consistently.
    - All tables must appear before the Discussion section, unless placed in an Appendix.
 
@@ -322,6 +324,7 @@ CRITICAL INSTRUCTIONS:
 
 4. Writing Content:
    - Follow the 'outline.json' structure. Typical sections: Data and Methods, Results, Discussion, Conclusion.
+   - If `idea.md` reports ethics review (IRB), consent, or data-sharing agreements, include them in Data and Methods exactly as given.
    - Data and Methods must let another researcher replicate the study: data source, sampling, analytic sample size and exclusions, operationalization of every variable (with coding, e.g., "0 = no, 1 = yes"), reliability (e.g., Cronbach's alpha) if in the log, and the analytic strategy with justification for model choice.
    - Results should report findings in the order of the hypotheses, refer to tables and figures, and state whether each hypothesis was supported. Do not interpret broadly in Results; save interpretation for the Discussion.
    - Discussion must: restate key findings in plain language; connect them to the theories and prior studies in the Literature Review (agreeing or disagreeing, citing them); give theoretical and policy/practice implications proportionate to the evidence; include an explicit "Limitations and Future Research" subsection.

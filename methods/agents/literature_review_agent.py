@@ -74,6 +74,7 @@ class HybridLiteratureAgent:
         domain: str = "ai",
     ):
         self.prompts = get_prompts(domain)
+        self.domain = domain
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
 
@@ -550,7 +551,7 @@ class HybridLiteratureAgent:
 
         writer_system_prompt = self.prompts["lit_review_writer"].format(
             paper_count=len(papers),
-            min_cite_paper_count=int(len(papers) * 0.9),
+            min_cite_paper_count=int(len(papers) * self.prompts["min_cite_ratio"]),
             cutoff_date=cutoff_date,
         )
 
@@ -596,6 +597,33 @@ class HybridLiteratureAgent:
         title_part = "".join(meaningful[:2]) if meaningful else "Paper"
         return f"{clean_author}{year_str}{title_part}"
 
+    @staticmethod
+    def _bib_escape(text: str) -> str:
+        """Escapes LaTeX special characters that commonly appear in titles and
+        journal names (e.g. "Punishment & Society")."""
+        if not text:
+            return text
+        return re.sub(r"(?<!\\)([&%#_])", r"\\\1", text)
+
+    @staticmethod
+    def _protect_proper_nouns(title: str) -> str:
+        """biblatex-apa converts titles to APA sentence case, which also lowercases
+        proper nouns ("Norway"). When a title is already in sentence case (most
+        words after the first are lowercase), its remaining capitalized words are
+        names or acronyms, so wrap them in braces to keep their capitals. Title Case
+        titles are left for biblatex to convert."""
+        words = title.split()
+        if len(words) < 3:
+            return title
+        rest = [w for w in words[1:] if w[:1].isalpha()]
+        capitalized = [w for w in rest if w[:1].isupper()]
+        if not rest or len(capitalized) / len(rest) >= 0.5:
+            return title
+        return " ".join(
+            [words[0]]
+            + ["{" + w + "}" if w[:1].isupper() and "{" not in w else w for w in words[1:]]
+        )
+
     def _generate_bibtex(self, papers: List[PaperData]) -> str:
         entries = []
         seen_keys = set()
@@ -612,11 +640,17 @@ class HybridLiteratureAgent:
             author_str = " and ".join(p.authors) if p.authors else "Unknown"
             entry_type = "article" if p.journal else "inproceedings"
 
-            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{p.title}}},\n  author={{{author_str}}},\n"
+            title = p.title
+            if title.isupper():  # e.g. "FOUNDATION FOR A GENERAL STRAIN THEORY"
+                title = title.title()
+            title = self._bib_escape(title.rstrip("*").strip())
+            if self.domain == "social_science":
+                title = self._protect_proper_nouns(title)
+            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{title}}},\n  author={{{author_str}}},\n"
             if p.journal:
-                entry += f"  journal={{{p.journal}}},\n"
+                entry += f"  journal={{{self._bib_escape(p.journal)}}},\n"
             else:
-                entry += f"  booktitle={{{p.venue}}},\n"
+                entry += f"  booktitle={{{self._bib_escape(p.venue)}}},\n"
             entry += f"  year={{{p.year}}}"
             if p.volume:
                 entry += f",\n  volume={{{p.volume}}}"
