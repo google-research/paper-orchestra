@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+from thefuzz import fuzz  # type: ignore
 import os
 import re
 import datetime
@@ -494,12 +495,13 @@ class HybridLiteratureAgent:
         """Candidate discovery without Google Search grounding.
 
         - Exploration tasks: keyword search on OpenAlex.
-        - Targeted tasks: ask the model (no tools) for the exact title/year of the
-          paper described by the hint; the enrichment step then verifies it
-          against OpenAlex / Semantic Scholar, so invented titles are dropped.
+        - Targeted tasks: search OpenAlex for the title or name in the hint
+          (no AI request, to save quota); the enrichment step then verifies it.
         """
         if task.get("search_type") != "targeted":
             results = openalex_keyword_search(task["focus"], cutoff_date, limit=10)
+            # Keep the most relevant, at least modestly cited works.
+            results = [r for r in results if r["cited_by_count"] >= 3][:6]
             return [
                 CandidatePaper(
                     title=r["title"],
@@ -509,28 +511,27 @@ class HybridLiteratureAgent:
                 for r in results
             ]
 
-        prompt = f"""
-        Identify the SPECIFIC academic work described by this hint: "{task['focus']}".
-
-        CONTEXT: {task['context']}
-        CUTOFF DATE: Published BEFORE {cutoff_date}
-
-        INSTRUCTIONS:
-        1. Give the EXACT title and publication year of the primary, original work that the hint refers to.
-        2. If you are not confident the work exists, return an empty candidates list. Do not guess.
-        3. Return AT MOST 1 candidate.
-
-        YOU MUST return the results in json format (```json content```) following this schema:
-        {DiscoveryResult.model_json_schema()}
-        """
-        response_dict = call_gemini_with_contents(
-            model_name="gemini-3-flash-preview",
-            contents=[prompt],
-            generation_configs={"temperature": 0.1},
-        )
-        if response_dict["parsed_response"]:
-            return response_dict["parsed_response"].get("candidates", [])
-        return []
+        # Targeted hint. Only hints that give an exact title, e.g.
+        # "Cox (Regression Models and Life-Tables)", are looked up (on OpenAlex,
+        # without spending an AI request). Name-only hints such as "original source
+        # introducing 'General Strain Theory'" are skipped: keyword search tends to
+        # return later works that merely use the name, and a wrong citation is
+        # worse than a missing one.
+        hint = task["focus"]
+        titles = re.findall(r"\(([^()]{8,})\)\s*$", hint)
+        if not titles:
+            return []
+        results = openalex_keyword_search(titles[0], cutoff_date, limit=5)
+        if not results:
+            return []
+        best = results[0]
+        return [
+            CandidatePaper(
+                title=best["title"],
+                year=int(best["year"]),
+                reason=f"OpenAlex match for citation hint '{hint}'",
+            )
+        ]
 
     def _synthesize_content(self, outline, papers: List[PaperData], cutoff_date: str):
         paper_keys = [p.citation_key for p in papers]

@@ -40,6 +40,7 @@ class ContentRefinementAgent:
         max_reflections: int = 3,
         work_dir: str = "./paper_workspace",
         domain: str = "ai",
+        num_review_ensemble: int = 3,
     ):
         """
         Agent responsible for refining a paper by dynamically generating reviews
@@ -50,6 +51,7 @@ class ContentRefinementAgent:
         self.prompts = get_prompts(domain)
         self.system_prompt = self.prompts["content_refinement"]
         self.work_dir = work_dir
+        self.num_review_ensemble = num_review_ensemble
 
         os.makedirs(self.work_dir, exist_ok=True)
         os.makedirs(
@@ -92,6 +94,7 @@ class ContentRefinementAgent:
                 model_name=self.model_name,
                 reviewer_system_prompt=self.prompts["reviewer_system"],
                 meta_reviewer_prompt=self.prompts["meta_reviewer_system"],
+                num_review_ensemble=self.num_review_ensemble,
             )
 
             score = review.get("Overall", 0)

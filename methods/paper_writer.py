@@ -39,6 +39,7 @@ def write_single_paper(
     reflection_model_name: str = "gemini-3.1-pro-preview",
     research_cutoff: str = "2024-11",
     domain: str = "ai",
+    free_tier: bool = False,
 ):
     latex_writeup_dir = osp.join(base_dir, "latex_writeup")
     pdf_file = osp.join(base_dir, "final_paper.pdf")
@@ -174,7 +175,10 @@ def write_single_paper(
                 citation_map_path=citation_map_path,
                 guidelines_path=guidelines_path,
                 model_name=reflection_model_name,
-                max_reflections=3,
+                # Free tier: fewer review/revision rounds to stay within the
+                # daily request quota.
+                max_reflections=1 if free_tier else 3,
+                num_review_ensemble=1 if free_tier else 3,
                 work_dir=content_refinement_workdir,
                 domain=domain,
             )

@@ -110,10 +110,29 @@ def main():
 
     args = parser.parse_args()
 
-    default_model = "gemini-3.5-flash" if args.free_tier else "gemini-3.1-pro-preview"
-    for name in ["writer_model_name", "reflection_model_name", "plotting_model_name"]:
+    # Free-tier keys allow about 20 requests per day per model, so writing and
+    # revision use different Flash models to spread the load.
+    if args.free_tier:
+        defaults = {
+            "writer_model_name": "gemini-3.5-flash",
+            "reflection_model_name": "gemini-3.5-flash-lite",
+            "plotting_model_name": "gemini-3.5-flash",
+        }
+    else:
+        defaults = dict.fromkeys(
+            ["writer_model_name", "reflection_model_name", "plotting_model_name"],
+            "gemini-3.1-pro-preview",
+        )
+    for name, model in defaults.items():
         if getattr(args, name) is None:
-            setattr(args, name, default_model)
+            setattr(args, name, model)
+    if args.free_tier and args.use_plotting:
+        print(
+            "⚠️ --free_tier: the plotting agent needs about 5 requests per figure and "
+            "would exceed the free daily quota, so it is turned off. Put your own "
+            "figures in raw_materials/figures/ instead."
+        )
+        args.use_plotting = False
     print(
         f"Models: writer={args.writer_model_name}, reflection={args.reflection_model_name}, "
         f"plotting={args.plotting_model_name}"
@@ -196,6 +215,7 @@ def main():
             research_cutoff=args.research_cutoff,
             plotting_max_critic_rounds=args.plotting_max_critic_rounds,
             domain=args.domain,
+            free_tier=args.free_tier,
         )
     else:
         from methods.paper_writer import write_single_paper
@@ -213,6 +233,7 @@ def main():
             reflection_model_name=args.reflection_model_name,
             research_cutoff=args.research_cutoff,
             domain=args.domain,
+            free_tier=args.free_tier,
         )
 
 
