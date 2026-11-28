@@ -228,3 +228,43 @@ def s2_title_search(
             return result
         best = best or result
     return best
+
+
+def openalex_keyword_search(
+    query: str, cutoff_date: str = None, limit: int = 10
+) -> List[Dict]:
+    """Keyword search on OpenAlex, used to discover candidate papers when Google
+    Search grounding is unavailable. Returns [{"title", "year", "cited_by_count"}]."""
+    filters = ["has_abstract:true"]
+    if cutoff_date:
+        try:
+            c_year, c_month = map(int, cutoff_date.split("-"))
+            filters.append(f"to_publication_date:{c_year:04d}-{c_month:02d}-01")
+        except ValueError:
+            pass
+    params = {
+        "search": query,
+        "filter": ",".join(filters),
+        "per-page": limit,
+        "select": "title,display_name,publication_year,cited_by_count",
+    }
+    for attempt in range(4):
+        try:
+            rsp = requests.get(OPENALEX_URL, params=params, timeout=15)
+            if rsp.status_code == 200:
+                return [
+                    {
+                        "title": w.get("title") or w.get("display_name"),
+                        "year": w.get("publication_year"),
+                        "cited_by_count": w.get("cited_by_count") or 0,
+                    }
+                    for w in rsp.json().get("results", [])
+                    if (w.get("title") or w.get("display_name"))
+                    and w.get("publication_year")
+                ]
+            if rsp.status_code not in (429, 500, 502, 503, 504):
+                return []
+        except requests.exceptions.RequestException:
+            pass
+        time.sleep(min(2 ** attempt, 15) + random.uniform(0, 1))
+    return []

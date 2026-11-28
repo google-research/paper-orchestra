@@ -24,7 +24,8 @@ from google.genai import types  # type: ignore
 
 from methods.prompts.domains import get_prompts
 from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
-from utils.scholar_utils import s2_title_search
+from utils.scholar_utils import s2_title_search, openalex_keyword_search
+from utils.gemini_utils import GeminiQuotaExhausted
 
 
 class CandidatePaper(BaseModel):
@@ -85,6 +86,9 @@ class HybridLiteratureAgent:
         }
         self.context_files = self._load_context_files()
         self.google_search_tool = types.Tool(google_search=types.GoogleSearch())
+        # Switched off automatically if the Gemini key has no Google Search
+        # grounding quota (e.g. the free tier); discovery then uses OpenAlex.
+        self.google_search_available = True
 
         self.registry_lock = threading.Lock()
         self.print_lock = threading.Lock()
@@ -461,15 +465,69 @@ class HybridLiteratureAgent:
             {DiscoveryResult.model_json_schema()}
             """
 
+        if not self.google_search_available:
+            return self._discover_candidates_without_google(task, cutoff_date)
+
+        try:
+            response_dict = call_gemini_with_contents(
+                model_name="gemini-3-flash-preview",
+                contents=[prompt],
+                generation_configs={
+                    "tools": [self.google_search_tool],
+                    "temperature": 0.1 if task.get("search_type") == "targeted" else 0.4,
+                },
+            )
+        except GeminiQuotaExhausted:
+            if self.google_search_available:
+                self.google_search_available = False
+                self._safe_print(
+                    "   ⚠️ Google Search grounding is unavailable for this Gemini key "
+                    "(e.g. free tier). Switching paper discovery to OpenAlex."
+                )
+            return self._discover_candidates_without_google(task, cutoff_date)
+
+        if response_dict["parsed_response"]:
+            return response_dict["parsed_response"].get("candidates", [])
+        return []
+
+    def _discover_candidates_without_google(self, task, cutoff_date) -> list:
+        """Candidate discovery without Google Search grounding.
+
+        - Exploration tasks: keyword search on OpenAlex.
+        - Targeted tasks: ask the model (no tools) for the exact title/year of the
+          paper described by the hint; the enrichment step then verifies it
+          against OpenAlex / Semantic Scholar, so invented titles are dropped.
+        """
+        if task.get("search_type") != "targeted":
+            results = openalex_keyword_search(task["focus"], cutoff_date, limit=10)
+            return [
+                CandidatePaper(
+                    title=r["title"],
+                    year=int(r["year"]),
+                    reason=f"OpenAlex keyword match for '{task['focus']}'",
+                )
+                for r in results
+            ]
+
+        prompt = f"""
+        Identify the SPECIFIC academic work described by this hint: "{task['focus']}".
+
+        CONTEXT: {task['context']}
+        CUTOFF DATE: Published BEFORE {cutoff_date}
+
+        INSTRUCTIONS:
+        1. Give the EXACT title and publication year of the primary, original work that the hint refers to.
+        2. If you are not confident the work exists, return an empty candidates list. Do not guess.
+        3. Return AT MOST 1 candidate.
+
+        YOU MUST return the results in json format (```json content```) following this schema:
+        {DiscoveryResult.model_json_schema()}
+        """
         response_dict = call_gemini_with_contents(
             model_name="gemini-3-flash-preview",
             contents=[prompt],
-            generation_configs={
-                "tools": [self.google_search_tool],
-                "temperature": 0.1 if task.get("search_type") == "targeted" else 0.4,
-            },
+            generation_configs={"temperature": 0.1},
         )
-
         if response_dict["parsed_response"]:
             return response_dict["parsed_response"].get("candidates", [])
         return []

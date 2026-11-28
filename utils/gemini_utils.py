@@ -160,6 +160,28 @@ def parse_gemini_json_latex_response(response_text: str) -> Dict[str, Any]:
     return json.dumps(result)
 
 
+
+class GeminiQuotaExhausted(Exception):
+    """Raised when a Gemini quota is unavailable (e.g. a free-tier limit of 0 or
+    a daily limit), so retrying within this run cannot succeed."""
+
+
+def _quota_retry_seconds(error_msg: str):
+    """For a 429 error, returns how long to wait before retrying, or raises
+    GeminiQuotaExhausted if retrying cannot help. Returns None for other errors."""
+    if "429" not in error_msg and "RESOURCE_EXHAUSTED" not in error_msg:
+        return None
+    if "limit: 0" in error_msg or "PerDay" in error_msg:
+        raise GeminiQuotaExhausted(error_msg[:500])
+    match = re.search(r"retry in ([0-9.]+)s", error_msg)
+    if not match:
+        # Short-term (per-minute) limits always say "Please retry in Xs". Without
+        # it, the feature has no quota on this plan (e.g. Google Search grounding
+        # on the free tier), so waiting will not help.
+        raise GeminiQuotaExhausted(error_msg[:500])
+    return min(float(match.group(1)) + 1, 90.0)
+
+
 def call_gemini_with_contents(
     contents: types.Content,
     model_name: str,
@@ -177,7 +199,10 @@ def call_gemini_with_contents(
     parsed_response = None
 
     genai_client = get_genai_client()
-    for attempt in range(max_retries):
+    rate_limit_waits = 0
+    attempt = -1
+    while attempt + 1 < max_retries:
+        attempt += 1
         try:
             response = genai_client.models.generate_content(
                 model=model_name,
@@ -206,6 +231,17 @@ def call_gemini_with_contents(
             print(
                 f"Warning: Gemini API call failed on attempt {attempt + 1} of {max_retries}. Error: {error_msg}",
             )
+
+            # Rate limits: give up at once if the quota is unavailable, otherwise
+            # wait as long as the API asks and retry (not counted as an attempt
+            # more than a few times).
+            quota_wait = _quota_retry_seconds(error_msg)
+            if quota_wait is not None and rate_limit_waits < 12:
+                rate_limit_waits += 1
+                print(f"Rate limited; waiting {quota_wait:.0f} seconds...")
+                time.sleep(quota_wait)
+                attempt -= 1
+                continue
 
             if (
                 "maximum number of tokens allowed" in error_msg.lower()
@@ -345,6 +381,11 @@ def generate_image_with_gemini(
                             return img_base64
         except Exception as e:
             print(f"Warning: Gemini API image generation failed {e}.")
+            try:
+                _quota_retry_seconds(str(e))
+            except GeminiQuotaExhausted:
+                print("Image generation quota is unavailable; not retrying.")
+                return None
             if attempt + 1 == max_retries:
                 print(
                     f"Error: All {max_retries} retry attempts failed for image generation."

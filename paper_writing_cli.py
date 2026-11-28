@@ -50,6 +50,16 @@ def main():
         help="Filename of the experimental log within raw_materials. Default: experimental_log.md",
     )
     parser.add_argument(
+        "--free_tier",
+        type=lambda x: (str(x).lower() in ["true", "1", "yes"]),
+        default=False,
+        help=(
+            "Run on a free-tier Gemini API key: use Flash models by default. Paper "
+            "discovery falls back to OpenAlex and diagrams to matplotlib "
+            "automatically when Google Search or image generation is unavailable."
+        ),
+    )
+    parser.add_argument(
         "--domain",
         default=None,
         choices=["ai", "social_science"],
@@ -62,12 +72,12 @@ def main():
     )
     parser.add_argument(
         "--writer_model_name",
-        default="gemini-3.1-pro-preview",
-        help="LLM for writer and literature agents.",
+        default=None,
+        help="LLM for writer and literature agents. Default: gemini-3.1-pro-preview (gemini-3.5-flash with --free_tier).",
     )
     parser.add_argument(
         "--reflection_model_name",
-        default="gemini-3.1-pro-preview",
+        default=None,
         help="LLM for reflection agents.",
     )
     parser.add_argument(
@@ -83,7 +93,7 @@ def main():
     )
     parser.add_argument(
         "--plotting_model_name",
-        default="gemini-3.1-pro-preview",
+        default=None,
         help="LLM for the plotting agent.",
     )
     parser.add_argument(
@@ -99,6 +109,15 @@ def main():
     )
 
     args = parser.parse_args()
+
+    default_model = "gemini-3.5-flash" if args.free_tier else "gemini-3.1-pro-preview"
+    for name in ["writer_model_name", "reflection_model_name", "plotting_model_name"]:
+        if getattr(args, name) is None:
+            setattr(args, name, default_model)
+    print(
+        f"Models: writer={args.writer_model_name}, reflection={args.reflection_model_name}, "
+        f"plotting={args.plotting_model_name}"
+    )
 
     if args.domain is None:
         domain_file = os.path.join(args.latex_template_dir, "domain.txt")
