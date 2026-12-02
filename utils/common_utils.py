@@ -65,10 +65,6 @@ _IMAGE_EXTENSION_MIME_TYPES = {
 
 
 def get_image_mime_type(image_path: str, default: str = "image/png") -> str:
-    """Returns the MIME type to declare for an image file, from its extension.
-
-    Falls back to `default`, the type the backend already assumed, for an
-    unknown extension so callers never have to handle None.
-    """
+    """Returns the MIME type for an image based on its file extension, with a customizable default type."""
     extension = osp.splitext(image_path)[1].lower()
     return _IMAGE_EXTENSION_MIME_TYPES.get(extension, default)
