@@ -194,7 +194,7 @@ Respond in JSON format with the following structure:
             val = review.get(axis, 0)
             try:
                 scores[axis] = float(val)
-            except ValueError:
+            except (ValueError, TypeError):
                 scores[axis] = 0.0
         return scores
 
