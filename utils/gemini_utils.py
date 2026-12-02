@@ -161,12 +161,14 @@ def call_gemini_with_contents(
     max_retries: int = 5,
     base_interval_sec: int = 5,
     result_parsing_func: callable = parse_gemini_json_results,
-    generation_configs: dict = {},
+    generation_configs: dict = None,
     check_parsed_response_not_none: bool = True,
 ):
     """
     Calls the Gemini API (text-only) with retry logic and exponential backoff.
     """
+    if generation_configs is None:
+        generation_configs = {}
 
     raw_response = None
     parsed_response = None
@@ -228,11 +230,13 @@ def call_gemini_with_text_prompt(
     prompt: str,
     model_name: str,
     result_parsing_func: callable = parse_gemini_json_results,
-    generation_configs: dict = {},
+    generation_configs: dict = None,
     check_parsed_response_not_none: bool = True,
     max_retries: int = 5,
     base_interval_sec: int = 5,
 ):
+    if generation_configs is None:
+        generation_configs = {}
     contents = [types.Part(text=prompt)]
     return call_gemini_with_contents(
         contents=contents,
@@ -250,11 +254,13 @@ def call_gemini_with_images(
     images: list[str],
     model_name: str,
     result_parsing_func: callable = parse_gemini_json_results,
-    generation_configs: dict = {},
+    generation_configs: dict = None,
     check_parsed_response_not_none: bool = True,
     max_retries: int = 5,
     base_interval_sec: int = 5,
 ):
+    if generation_configs is None:
+        generation_configs = {}
     llm_contents = [
         types.Part.from_text(text=prompt),
     ]
@@ -324,9 +330,9 @@ def generate_image_with_gemini(
 
                             if save_path:
                                 try:
-                                    os.makedirs(
-                                        os.path.dirname(save_path), exist_ok=True
-                                    )
+                                    save_dir = os.path.dirname(save_path)
+                                    if save_dir:
+                                        os.makedirs(save_dir, exist_ok=True)
                                     with open(save_path, "wb") as fh:
                                         fh.write(base64.b64decode(img_base64))
                                     print(

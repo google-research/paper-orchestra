@@ -248,7 +248,7 @@ class PlottingAgent:
                     traceback.print_exc()
 
         if output_filepath:
-            output_dir = os.path.dirname(output_filepath)
+            output_dir = os.path.dirname(output_filepath) or "."
             os.makedirs(output_dir, exist_ok=True)
             figures_dir = os.path.join(output_dir, "figures")
             os.makedirs(figures_dir, exist_ok=True)
