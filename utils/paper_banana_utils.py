@@ -671,7 +671,7 @@ def generate_figure_visuals(
         # Prompt for diagram image generation
         prompt_text = f"Render an image based on the following detailed description: {figure_description}\n Note that do not include figure titles in the image. Diagram: "
 
-        return generate_image_with_gemini(
+        img = generate_image_with_gemini(
             model_name=image_model_name,
             prompt=prompt_text,
             aspect_ratio=aspect_ratio,
@@ -679,3 +679,33 @@ def generate_figure_visuals(
                 "system_instruction": DIAGRAM_VISUALIZER_AGENT_SYSTEM_PROMPT
             },
         )
+        if img:
+            return img
+
+        # Fallback when image generation is unavailable (e.g. Gemini free tier):
+        # draw the diagram with matplotlib code instead.
+        print("Image model unavailable; drawing the diagram with matplotlib instead.")
+        try:
+            w, h = (float(x) for x in aspect_ratio.split(":"))
+        except ValueError:
+            w, h = 16.0, 9.0
+        fallback_prompt = (
+            "Use python matplotlib to draw a clean, publication-quality conceptual "
+            "diagram (boxes connected by arrows, using matplotlib.patches "
+            "FancyBboxPatch and annotate arrows) based on the following detailed "
+            f"description: {figure_description}\n"
+            f"Use a figure size with aspect ratio {w:g}:{h:g} (e.g. figsize=({w * 8 / max(w, h):.1f}, {h * 8 / max(w, h):.1f})). "
+            "Hide the axes. Use black, white and grays only so it prints well in "
+            "black and white; make every label fully visible inside its box with no "
+            "overlapping text; do not add a figure title.\n"
+            "Only provide the code without any explanations. Code:"
+        )
+        response_dict = call_gemini_with_contents(
+            contents=[
+                types.Part.from_text(text=PLOT_VISUALIZER_AGENT_SYSTEM_PROMPT),
+                types.Part.from_text(text=fallback_prompt),
+            ],
+            model_name=model_name,
+            result_parsing_func=identity_parse,
+        )
+        return execute_plot_code_worker(response_dict["parsed_response"])

@@ -37,7 +37,7 @@ def main():
     parser.add_argument(
         "--latex_template_dir",
         required=True,
-        help="Directory containing the LaTeX template (e.g. cvpr2025/iclr2025).",
+        help="Directory containing the LaTeX template (e.g. cvpr2025, iclr2025, apa7_criminology).",
     )
     parser.add_argument(
         "--idea_filename",
@@ -50,13 +50,34 @@ def main():
         help="Filename of the experimental log within raw_materials. Default: experimental_log.md",
     )
     parser.add_argument(
+        "--free_tier",
+        type=lambda x: (str(x).lower() in ["true", "1", "yes"]),
+        default=False,
+        help=(
+            "Run on a free-tier Gemini API key: use Flash models by default. Paper "
+            "discovery falls back to OpenAlex and diagrams to matplotlib "
+            "automatically when Google Search or image generation is unavailable."
+        ),
+    )
+    parser.add_argument(
+        "--domain",
+        default=None,
+        choices=["ai", "social_science"],
+        help=(
+            "Research domain, which selects the agents' instructions. 'ai' = ML/AI "
+            "conference papers; 'social_science' = criminology, criminal justice, "
+            "sociology (APA 7 journal manuscripts). If omitted, read from "
+            "'domain.txt' in the LaTeX template directory, else 'ai'."
+        ),
+    )
+    parser.add_argument(
         "--writer_model_name",
-        default="gemini-3.1-pro-preview",
-        help="LLM for writer and literature agents.",
+        default=None,
+        help="LLM for writer and literature agents. Default: gemini-3.1-pro-preview (gemini-3.5-flash with --free_tier).",
     )
     parser.add_argument(
         "--reflection_model_name",
-        default="gemini-3.1-pro-preview",
+        default=None,
         help="LLM for reflection agents.",
     )
     parser.add_argument(
@@ -72,7 +93,7 @@ def main():
     )
     parser.add_argument(
         "--plotting_model_name",
-        default="gemini-3.1-pro-preview",
+        default=None,
         help="LLM for the plotting agent.",
     )
     parser.add_argument(
@@ -88,6 +109,46 @@ def main():
     )
 
     args = parser.parse_args()
+
+    # Free-tier keys allow about 20 requests per day per model, so writing and
+    # revision use different Flash models to spread the load.
+    if args.free_tier:
+        defaults = {
+            "writer_model_name": "gemini-3.5-flash",
+            "reflection_model_name": "gemini-3.5-flash-lite",
+            "plotting_model_name": "gemini-3.5-flash",
+        }
+    else:
+        defaults = dict.fromkeys(
+            ["writer_model_name", "reflection_model_name", "plotting_model_name"],
+            "gemini-3.1-pro-preview",
+        )
+    for name, model in defaults.items():
+        if getattr(args, name) is None:
+            setattr(args, name, model)
+    if args.free_tier and args.use_plotting:
+        print(
+            "⚠️ --free_tier: the plotting agent needs about 5 requests per figure and "
+            "would exceed the free daily quota, so it is turned off. Put your own "
+            "figures in raw_materials/figures/ instead."
+        )
+        args.use_plotting = False
+    print(
+        f"Models: writer={args.writer_model_name}, reflection={args.reflection_model_name}, "
+        f"plotting={args.plotting_model_name}"
+    )
+
+    if args.domain is None:
+        domain_file = os.path.join(args.latex_template_dir, "domain.txt")
+        if os.path.exists(domain_file):
+            with open(domain_file) as f:
+                args.domain = f.read().strip()
+        else:
+            args.domain = "ai"
+    from methods.prompts.domains import check_domain
+
+    check_domain(args.domain)
+    print(f"Domain: {args.domain}")
 
     if args.research_cutoff is None:
         args.research_cutoff = datetime.now().strftime("%Y-%m")
@@ -153,6 +214,8 @@ def main():
             image_model_name=args.image_model_name,
             research_cutoff=args.research_cutoff,
             plotting_max_critic_rounds=args.plotting_max_critic_rounds,
+            domain=args.domain,
+            free_tier=args.free_tier,
         )
     else:
         from methods.paper_writer import write_single_paper
@@ -169,6 +232,8 @@ def main():
             writer_model_name=args.writer_model_name,
             reflection_model_name=args.reflection_model_name,
             research_cutoff=args.research_cutoff,
+            domain=args.domain,
+            free_tier=args.free_tier,
         )
 
 
