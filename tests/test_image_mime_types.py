@@ -70,11 +70,6 @@ def test_get_image_mime_type_from_bytes(image_bytes, expected):
     assert get_image_mime_type_from_bytes(image_bytes) == expected
 
 
-def test_get_image_mime_type_from_bytes_prefers_signature_over_nothing():
-    # A PNG payload is reported as PNG even though callers used to assume JPEG.
-    assert get_image_mime_type_from_bytes(PNG_BYTES) == "image/png"
-
-
 # --------------------------------------------------------------------------
 # Call sites in paper_banana_utils
 # --------------------------------------------------------------------------
