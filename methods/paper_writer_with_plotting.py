@@ -42,9 +42,13 @@ def write_single_paper(
     reflection_model_name: str = "gemini-3.1-pro-preview",
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
-    research_cutoff: str = "2024-11",
+    research_cutoff: str | None = None,
     plotting_max_critic_rounds: int = 3,
+    literature_source_records=None,
 ):
+    if research_cutoff is None:
+        from datetime import date
+        research_cutoff = date.today().isoformat()
     latex_writeup_dir = osp.join(base_dir, "latex_writeup")
     pdf_file = osp.join(base_dir, "final_paper.pdf")
 
@@ -124,6 +128,7 @@ def write_single_paper(
                     output_dir=literature_agent_output_dir,
                     model_name=writer_model_name,
                     max_workers=3,
+                    source_records_path=literature_source_records,
                 )
                 literature_agent.run(
                     outline_path=outline_file_path,
@@ -441,7 +446,7 @@ def run_batch_writeup(
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     plotting_max_critic_rounds: int = 3,
-    research_cutoff: str = "2024-11",
+    research_cutoff: str | None = None,
     n_papers=-1,
     max_workers=4,
 ):

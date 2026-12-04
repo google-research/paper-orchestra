@@ -26,13 +26,22 @@ from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
 from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
-from utils.scholar_utils import s2_title_search
+from utils.literature_resolution import resolve_candidate
+from utils.formal_sources import FormalAbstractReader
+from utils.paper_metadata import identity_key, find_record_key, merge_paper_records, bibtex, citation_map
 
 
 class CandidatePaper(BaseModel):
     title: str
     year: int
     reason: str
+    authors: List[str] = []
+    doi: Optional[str] = None
+    pmid: Optional[str] = None
+    pmcid: Optional[str] = None
+    s2_id: Optional[str] = None
+    url: Optional[str] = None
+    source_urls: List[str] = []
 
 
 class DiscoveryResult(BaseModel):
@@ -54,6 +63,17 @@ class PaperData(BaseModel):
     volume: Optional[str] = None
     pages: Optional[str] = None
     publication_date: Optional[str] = None
+    identifiers: Dict[str, str] = {}
+    source_urls: List[str] = []
+    abstract_source: Optional[Dict] = None
+    full_text_sources: List[Dict] = []
+    reading_status: str = "abstract_available"
+    pending_reason: Optional[str] = None
+    match_method: Optional[str] = None
+    metadata_source: Optional[Dict] = None
+    provider_status: Dict[str, str] = {}
+    found_in_sections: List[str] = []
+    source_handoff_diagnostics: List[Dict] = []
 
 
 class WriterOutput(BaseModel):
@@ -71,12 +91,23 @@ class HybridLiteratureAgent:
         output_dir: str,
         model_name: str = "gemini-3.1-pro-preview",
         max_workers: int = 5,
+        source_records_path: Optional[str] = None,
+        metadata_session=None,
     ):
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
 
         self.model_name = model_name
         self.max_workers = max_workers
+        self.source_records = []
+        if source_records_path:
+            with open(source_records_path, encoding="utf-8") as source_file:
+                self.source_records = json.load(source_file)
+            if not isinstance(self.source_records, list):
+                raise ValueError("source_records_path must contain a JSON list")
+        self.lookup_events = []
+        self.metadata_session = metadata_session
+        self.formal_abstract_reader = FormalAbstractReader(session=metadata_session)
         self.context_paths = {
             "idea.md": idea_path,
             "experimental_log.md": experimental_log_path,
@@ -99,8 +130,9 @@ class HybridLiteratureAgent:
         outline_path: str,
         cutoff_date: Optional[str] = None,
     ):
+        self.lookup_events = []
         if not cutoff_date:
-            cutoff_date = datetime.datetime.now().strftime("%Y-%m")
+            cutoff_date = datetime.datetime.now().strftime("%Y-%m-%d")
 
         self._safe_print(
             f"🚀 Starting Fast Hybrid Literature Agent (Cutoff: {cutoff_date}, Threads: {self.max_workers})..."
@@ -130,7 +162,15 @@ class HybridLiteratureAgent:
         )
 
         # --- PHASE 2: ASSET GENERATION ---
-        final_papers_list = list(unique_papers_registry.values())
+        all_papers = list(unique_papers_registry.values())
+        final_papers_list = [p for p in all_papers if p.reading_status == "abstract_available"]
+        pending = [p.model_dump() for p in all_papers if p.reading_status == "pending_full_text"]
+        with open(os.path.join(self.output_dir, "pending_full_text.json"), "w", encoding="utf-8") as f:
+            json.dump(pending, f, indent=2, ensure_ascii=False)
+        with open(os.path.join(self.output_dir, "lookup_diagnostics.json"), "w", encoding="utf-8") as f:
+            json.dump(self.lookup_events, f, indent=2, ensure_ascii=False)
+        if not final_papers_list:
+            raise ValueError("No verified abstracts available; inspect pending_full_text.json and lookup_diagnostics.json")
         bibtex_str = self._generate_bibtex(final_papers_list)
         citation_map = self._generate_citation_map(final_papers_list)
 
@@ -271,10 +311,8 @@ class HybridLiteratureAgent:
         # Group keys by section name
         section_to_keys = {}
         for p in registry.values():
-            sec = p.found_in_section
-            if sec not in section_to_keys:
-                section_to_keys[sec] = []
-            section_to_keys[sec].append(p.citation_key)
+            for sec in p.found_in_sections or [p.found_in_section]:
+                section_to_keys.setdefault(sec, []).append(p.citation_key)
 
         plan = outline.get("intro_related_work_plan", {})
 
@@ -324,104 +362,35 @@ class HybridLiteratureAgent:
         return []
 
     def _enrich_and_register_paper(self, cand, task, registry, cutoff_date):
-        cand_title = getattr(cand, "title", None) or cand.get("title")
-        cand_year = getattr(cand, "year", None) or cand.get("year")
-        cand_reason = getattr(cand, "reason", None) or cand.get("reason", "")
-
-        norm_title = self._normalize_title(cand_title)
-
+        candidate = cand.model_dump() if hasattr(cand, "model_dump") else dict(cand)
+        data, event = resolve_candidate(
+            candidate, cutoff_date, session=self.metadata_session, formal_reader=self.formal_abstract_reader,
+            source_records=self.source_records, section=task["section"],
+        )
+        if data is None:
+            with self.registry_lock:
+                self.lookup_events.append(event)
+            return
+        full_obj = PaperData(**data)
+        key = identity_key(data)
+        event["reading_status"] = full_obj.reading_status
+        event["identifiers"] = full_obj.identifiers
         with self.registry_lock:
-            if norm_title in registry:
-                return
-
-        try:
-            s2_data = s2_title_search(cand_title, cand_year, cutoff_date)
-
-            if s2_data:
-                if not self._is_paper_allowed(s2_data, cutoff_date):
-                    return
-
-                if not s2_data.get("abstract", ""):
-                    return
-
-                authors_list = [a["name"] for a in s2_data.get("authors", [])]
-                j_info = s2_data.get("journal") or {}
-
-                abstract_text = s2_data.get("abstract") or ""
-                if len(abstract_text) > 1500:
-                    abstract_text = abstract_text[:1500] + "... [Truncated]"
-
-                full_obj = PaperData(
-                    citation_key=self._generate_key(
-                        s2_data.get("authors", []),
-                        s2_data.get("year"),
-                        s2_data["title"],
-                    ),
-                    title=s2_data["title"],
-                    authors=authors_list,
-                    venue=s2_data.get("venue") or "arXiv",
-                    year=s2_data.get("year") or cand_year,
-                    abstract=abstract_text,
-                    citation_count=s2_data.get("citationCount") or 0,
-                    found_in_section=task["section"],
-                    reason=cand_reason,
-                    journal=j_info.get("name"),
-                    volume=j_info.get("volume"),
-                    pages=j_info.get("pages"),
-                    publication_date=s2_data.get("publicationDate"),
-                )
-
-                final_norm_title = self._normalize_title(full_obj.title)
-
-                with self.registry_lock:
-                    if final_norm_title not in registry:
-                        registry[final_norm_title] = full_obj
-                        self._safe_print(
-                            f"      -> 📚 Added enriched paper: {full_obj.title}"
-                        )
-        except Exception as e:
-            pass
-
-    def _is_paper_allowed(self, s2_data: Dict, cutoff_date_str: str) -> bool:
-        if not cutoff_date_str:
-            return True
-
-        c_parts = [int(x) for x in cutoff_date_str.split("-")]
-        c_y = c_parts[0]
-        c_m = c_parts[1] if len(c_parts) > 1 else 12
-        c_d = c_parts[2] if len(c_parts) > 2 else 1
-
-        p_y, p_m, p_d = None, None, None
-        if s2_data.get("publicationDate"):
-            try:
-                p_parts = [int(x) for x in str(s2_data["publicationDate"]).split("-")]
-                p_y = p_parts[0]
-                p_m = p_parts[1] if len(p_parts) > 1 else None
-                p_d = p_parts[2] if len(p_parts) > 2 else None
-            except:
-                pass
-
-        if p_y is None and s2_data.get("year"):
-            p_y = int(s2_data["year"])
-
-        if p_y is None:
-            return True
-        if p_y > c_y:
-            return False
-        if p_y < c_y:
-            return True
-        if p_m is None:
-            return True
-        if p_m > c_m:
-            return False
-        if p_m < c_m:
-            return True
-        if p_d is None:
-            return True
-        if p_d > c_d:
-            return False
-
-        return True
+            alias = find_record_key({k: p.model_dump() for k, p in registry.items()}, data)
+            if alias is not None:
+                key = alias
+            existing = registry.get(key)
+            if existing:
+                merged, status = merge_paper_records(existing.model_dump(), data)
+                event["status"] = status
+                if "conflict" in status:
+                    event["returned_record"] = data
+                else:
+                    registry[key] = PaperData(**merged)
+                    event["reading_status"] = registry[key].reading_status
+            else:
+                registry[key] = full_obj
+            self.lookup_events.append(event)
 
     def _discover_candidates(self, task, outline, cutoff_date) -> List[CandidatePaper]:
         intro_plan = outline.get("intro_related_work_plan", {}).get(
@@ -434,7 +403,7 @@ class HybridLiteratureAgent:
             Identify the SPECIFIC academic paper described by this hint: "{task['focus']}".
             
             CONTEXT: {task['context']}
-            CUTOFF DATE: Published BEFORE {cutoff_date}
+            CUTOFF DATE: Published ON OR BEFORE {cutoff_date}
             
             INSTRUCTIONS:
             1. Use Google Search to find the EXACT title and year of this paper.
@@ -451,7 +420,7 @@ class HybridLiteratureAgent:
             SEARCH TASK: {task['focus']}
             CONTEXT FOR TASK: {task['context']}
             BROADER PROJECT PROBLEM: {core_problem}
-            CUTOFF DATE: Published BEFORE {cutoff_date}
+            CUTOFF DATE: Published ON OR BEFORE {cutoff_date}
             
             INSTRUCTIONS:
             1. Use Google Search to find REAL papers (ArXiv, CVPR, NeurIPS, ICML, ICLR, etc.).
@@ -461,6 +430,7 @@ class HybridLiteratureAgent:
             {DiscoveryResult.model_json_schema()}
             """
 
+        prompt += "\nPreserve DOI, PMID, PMCID, Semantic Scholar ID, authors and source URLs only when explicitly present in the search results. Do not invent identifiers or metadata.\n"
         response_dict = call_gemini_with_contents(
             model_name="gemini-3-flash-preview",
             contents=[prompt],
@@ -538,48 +508,14 @@ class HybridLiteratureAgent:
         return f"{clean_author}{year_str}{title_part}"
 
     def _generate_bibtex(self, papers: List[PaperData]) -> str:
-        entries = []
-        seen_keys = set()
-        for p in papers:
-            base_key = p.citation_key
-            unique_key = base_key
-            suffix = "a"
-            while unique_key in seen_keys:
-                unique_key = f"{base_key}{suffix}"
-                suffix = chr(ord(suffix) + 1)
-            p.citation_key = unique_key
-            seen_keys.add(unique_key)
-
-            author_str = " and ".join(p.authors) if p.authors else "Unknown"
-            entry_type = "article" if p.journal else "inproceedings"
-
-            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{p.title}}},\n  author={{{author_str}}},\n"
-            if p.journal:
-                entry += f"  journal={{{p.journal}}},\n"
-            else:
-                entry += f"  booktitle={{{p.venue}}},\n"
-            entry += f"  year={{{p.year}}}"
-            if p.volume:
-                entry += f",\n  volume={{{p.volume}}}"
-            if p.pages:
-                entry += f",\n  pages={{{p.pages}}}"
-            entry += "\n}"
-            entries.append(entry)
-        return "\n\n".join(entries)
+        records = [p.model_dump() for p in papers]
+        result = bibtex(records)
+        for paper, record in zip(papers, records):
+            paper.citation_key = record["citation_key"]
+        return result
 
     def _generate_citation_map(self, papers: List[PaperData]) -> Dict[str, Dict]:
-        return {
-            p.citation_key: {
-                "citation_key": p.citation_key,
-                "title": p.title,
-                "authors": p.authors,
-                "venue": p.venue,
-                "year": p.year,
-                "abstract": p.abstract.strip(),
-            }
-            for p in papers
-            if p.abstract
-        }
+        return citation_map([p.model_dump() for p in papers])
 
     def _save_outputs(self, latex, bibtex, citation_map, outline, outline_path):
         with open(
