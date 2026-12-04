@@ -80,6 +80,17 @@ python paper_writing_cli.py \
 
 We provide an interactive Streamlit demo for the paper generation pipeline. For instructions on how to run and use it, please refer to the [README.md](frontend/README.md) in the `frontend` directory.
 
+### Offline baseline tests
+
+After installing the project dependencies, run:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The tests mock provider and search calls; they do not require API credentials.
+See the [LLM baseline and proposed contract](docs/llm-backend-contract.md).
+
 ## Project Structure
 
 *   `autoraters/`: Contains scripts for automated evaluation.

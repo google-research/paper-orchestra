@@ -1,4 +1,34 @@
-*.pyc
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pytype/
+.hypothesis/
+
+# Virtual environments and Python build artifacts
+.venv/
+venv/
+env/
+.tox/
+.nox/
+build/
+dist/
+*.egg-info/
+*.egg
+
+# Test coverage and notebook checkpoints
+.coverage
+.coverage.*
+htmlcov/
+.ipynb_checkpoints/
+
+# Local tooling
+.codegraph/
+
+# Project-generated files and private inputs
 *.out
 .env
 *.log
