@@ -1,8 +1,9 @@
 # LLM baseline and proposed backend contract
 
-This document records the current behavior before the
-[backend migration](./llm-backend-migration-plan.md). The contract below is
-proposed; it is not implemented yet.
+This document records the baseline behavior and the target
+[backend migration](./llm-backend-migration-plan.md). An initial explicit
+adapter API is available in `utils/llm_adapters.py`; the pipeline has not yet
+migrated to it and the full contract remains a target.
 
 ## Current provider call inventory
 
@@ -83,7 +84,9 @@ equivalent to preserving visual information.
 
 ## Future contract tests
 
-When the interface and adapters are implemented, add offline tests for:
+The initial adapter tests cover explicit provider selection, requests,
+parsing, unsupported media, retries, authentication, and Copilot session
+cleanup. Later migration work must additionally test:
 
 - Provider selection independent of model name, model precedence, legacy
   defaults, Copilot Fusion tiers, and unknown or unavailable models.
@@ -96,6 +99,49 @@ When the interface and adapters are implemented, add offline tests for:
 - Concurrent calls and both pipeline variants, with output artifacts and
   privacy-safe metadata preserved. Live provider and search tests are opt-in
   and reported separately from offline tests.
+
+## Initial adapter API
+
+`LLMRequest` selects `gemini`, `openai`, or `copilot` explicitly and requires a
+model and ordered `TextInput`/`MediaInput` parts. `generate` is the synchronous
+entry point; use `await generate_async` in an existing event loop. Both return
+raw text, parsed output, the requested provider/model, and actual model or token
+metadata only when returned by the provider. The API does not choose stage
+models or replace the legacy wrapper yet.
+
+```python
+from utils.llm_adapters import LLMRequest, TextInput, generate
+
+result = generate(LLMRequest(
+    provider="copilot",
+    model="fusion",
+    fusion_tier="standard",  # optional
+    inputs=(TextInput("Write a short outline."),),
+))
+print(result.output)
+```
+
+Gemini accepts ordered text, image bytes, and PDF bytes. OpenAI accepts ordered
+text and image bytes; native PDF input is rejected rather than silently
+extracting text. The existing legacy OpenAI PDF wrapper still extracts text.
+Copilot currently accepts text only. Search, image generation, and Copilot media
+are not implemented by this adapter and must not be inferred from a model name
+or from Fusion. Existing Gemini search and plotting code remain unchanged.
+
+Output modes are `text`, `json`, `latex`, and `json_latex`. JSON must parse;
+`json_latex` requires both fenced blocks and returns a dictionary with `json`
+and `latex` keys. LaTeX accepts a fenced block or plain text, matching the
+existing parser. JSON output must be requested in the prompt; it is validated
+after generation, not guaranteed by a provider schema. Provider-specific
+generation options are supported for Gemini and OpenAI, except tools and
+transport overrides; Copilot generation options are rejected.
+
+Failures raise `BackendError` subclasses for configuration, unsupported
+capabilities, authentication, provider failures/timeouts, or invalid output.
+The adapters do not fall back to another provider. `max_attempts` defaults to
+one; transient provider errors may be retried up to the requested bound, and
+`timeout` applies per attempt. Synchronous callers inside an event loop must
+use `generate_async`. Legacy callers keep their existing behavior.
 
 The current offline baseline uses Python's `unittest` and mocks external calls:
 

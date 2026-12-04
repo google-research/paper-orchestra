@@ -91,6 +91,43 @@ python -m unittest discover -s tests -v
 The tests mock provider and search calls; they do not require API credentials.
 See the [LLM baseline and proposed contract](docs/llm-backend-contract.md).
 
+### Copilot adapter preview
+
+The explicit adapter API is available for testing, but it is **not yet wired
+into the paper-writing CLI or frontend**. The pipeline still uses its existing
+Gemini/OpenAI paths. Copilot search, image/PDF input, and plotting are not yet
+supported by the adapter.
+
+The pinned Microsoft Copilot SDK requires Python 3.11 or newer. After installing
+dependencies, prepare its runtime and authenticate with GitHub Copilot:
+
+```bash
+python -m copilot download-runtime --in-process
+gh auth login
+```
+
+The SDK can also use existing Copilot CLI credentials or supported token
+environment variables; see the [SDK authentication documentation](https://github.com/microsoft/copilot-sdk/blob/main/docs/auth/README.md).
+An authenticated GitHub account is not proof of Copilot entitlement or model
+access. Runtime downloads require network access. Models and Fusion tiers
+depend on the account, policy, and runtime.
+
+For an explicitly opted-in live smoke test, choose an available model:
+
+```bash
+COPILOT_LIVE_TEST=1 COPILOT_TEST_MODEL=fusion \
+  python -m unittest discover -s tests -p test_llm_adapters.py -v
+```
+
+Optionally set `COPILOT_TEST_FUSION_TIER=standard`, `high`, or `max` when
+using `fusion`. The smoke test sends a fixed, non-research prompt to Copilot
+and may incur usage or charges. Other offline tests do not contact providers.
+The adapter disables tools, custom instructions, skills, hooks, and memory for
+its Copilot sessions, and does not approve permission requests. The Copilot
+runtime may still persist session data locally. Requests and research material
+sent through an adapter are transmitted to the selected provider; inspect the
+provider's data handling policies before sending sensitive material.
+
 ## Project Structure
 
 *   `autoraters/`: Contains scripts for automated evaluation.
