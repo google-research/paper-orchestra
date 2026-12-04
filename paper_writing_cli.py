@@ -62,7 +62,7 @@ def main():
     parser.add_argument(
         "--research_cutoff",
         default=None,
-        help="Year-Month cutoff date for literature review (e.g., 2024-11). If not provided, defaults to current Year-Month.",
+        help="Inclusive YYYY-MM-DD, YYYY-MM, or YYYY cutoff for literature review; defaults to today.",
     )
     parser.add_argument(
         "--use_plotting",
@@ -87,10 +87,13 @@ def main():
         help="Maximum rounds of self-correction in the plotting agent.",
     )
 
+    parser.add_argument("--literature_source_records", default=None,
+                        help="JSON list of same-identity formal abstracts and legal full-text routes with provenance.")
+
     args = parser.parse_args()
 
     if args.research_cutoff is None:
-        args.research_cutoff = datetime.now().strftime("%Y-%m")
+        args.research_cutoff = datetime.now().strftime("%Y-%m-%d")
 
     if not os.path.exists(args.raw_materials_dir):
         print(
@@ -152,6 +155,7 @@ def main():
             plotting_model_name=args.plotting_model_name,
             image_model_name=args.image_model_name,
             research_cutoff=args.research_cutoff,
+            literature_source_records=args.literature_source_records,
             plotting_max_critic_rounds=args.plotting_max_critic_rounds,
         )
     else:
@@ -169,6 +173,7 @@ def main():
             writer_model_name=args.writer_model_name,
             reflection_model_name=args.reflection_model_name,
             research_cutoff=args.research_cutoff,
+            literature_source_records=args.literature_source_records,
         )
 
 

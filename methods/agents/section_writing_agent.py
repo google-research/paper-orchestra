@@ -122,6 +122,9 @@ class SectionWritingAgent:
             context += f"--- Key: {key} ---\n"
             context += f"Title: {title}\n"
             context += f"Authors: {authors} ({year})\n"
+            context += f"Identifiers: {json.dumps(data.get('identifiers', {}))}\n"
+            context += f"Abstract source: {json.dumps(data.get('abstract_source'))}\n"
+            context += f"Full-text routes (not yet read): {json.dumps(data.get('full_text_sources', []))}\n"
             context += f"Abstract: {abstract}\n\n"
         return context
 
