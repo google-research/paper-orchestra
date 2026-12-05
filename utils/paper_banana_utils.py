@@ -13,15 +13,14 @@
 # limitations under the License.
 
 import base64
-import io
 import re
 import os
 import json
-import matplotlib.pyplot as plt
 import json_repair
 from typing import Dict, Any, List, Tuple
 from google.genai import types
 
+from utils.plot_sandbox import run_plot_code
 from utils.gemini_utils import (
     call_gemini_with_text_prompt,
     call_gemini_with_contents,
@@ -291,35 +290,13 @@ Provide your response strictly in the following JSON format.
 
 def execute_plot_code_worker(code_text: str) -> str:
     """
-    Independent plot code execution worker:
-    1. Extract code
-    2. Execute plotting
-    3. Return JPEG as Base64 string
+    Render LLM-generated plot code and return the figure as a base64 JPEG.
+
+    The code is untrusted, so it runs in an isolated subprocess (see
+    utils/plot_sandbox.py) rather than via exec() in this process.
+    Returns None if the code fails, times out, or produces no figure.
     """
-    match = re.search(r"```python(.*?)```", code_text, re.DOTALL)
-    code_clean = match.group(1).strip() if match else code_text.strip()
-
-    plt.switch_backend("Agg")
-    plt.close("all")
-    plt.rcdefaults()
-
-    try:
-        exec_globals = {}
-        exec(code_clean, exec_globals)
-        if plt.get_fignums():
-            buf = io.BytesIO()
-            plt.savefig(buf, format="jpeg", bbox_inches="tight", dpi=300)
-            plt.close("all")
-
-            buf.seek(0)
-            img_bytes = buf.read()
-            return base64.b64encode(img_bytes).decode("utf-8")
-        else:
-            return None
-
-    except Exception as e:
-        print(f"Error executing plot code: {e}")
-        return None
+    return run_plot_code(code_text)
 
 
 def identity_parse(response: str):
