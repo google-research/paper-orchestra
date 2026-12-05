@@ -26,7 +26,7 @@ from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
 from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
-from utils.scholar_utils import s2_title_search
+from utils.scholar_utils import s2_title_search, S2LookupError
 
 
 class CandidatePaper(BaseModel):
@@ -88,6 +88,49 @@ class HybridLiteratureAgent:
 
         self.registry_lock = threading.Lock()
         self.print_lock = threading.Lock()
+        self.stats_lock = threading.Lock()
+        self.enrichment_stats = self._new_enrichment_stats()
+
+    @staticmethod
+    def _new_enrichment_stats() -> Dict[str, int]:
+        return {
+            "added": 0,
+            "duplicate": 0,
+            "not_found_on_s2": 0,
+            "after_cutoff": 0,
+            "no_abstract": 0,
+            "s2_lookup_error": 0,
+            "unexpected_error": 0,
+            "discovery_failed_tasks": 0,
+        }
+
+    def _count(self, key: str):
+        with self.stats_lock:
+            self.enrichment_stats[key] += 1
+
+    def _report_enrichment_stats(self):
+        st = self.enrichment_stats
+        self._safe_print(
+            "   📋 Citation verification summary: "
+            f"added={st['added']}, duplicates={st['duplicate']}, "
+            f"not found on S2={st['not_found_on_s2']}, after cutoff={st['after_cutoff']}, "
+            f"no abstract={st['no_abstract']}, S2 lookup errors={st['s2_lookup_error']}, "
+            f"other errors={st['unexpected_error']}, "
+            f"failed discovery tasks={st['discovery_failed_tasks']}"
+        )
+        failed = st["s2_lookup_error"] + st["unexpected_error"]
+        if failed:
+            self._safe_print(
+                f"   ⚠️  WARNING: {failed} candidate paper(s) were dropped because they "
+                "could not be verified (not because they don't exist). The reference "
+                "list is likely incomplete. Check SEMANTIC_SCHOLAR_API_KEY, rate limits "
+                "and network access, then re-run."
+            )
+        if st["discovery_failed_tasks"]:
+            self._safe_print(
+                f"   ⚠️  WARNING: {st['discovery_failed_tasks']} search task(s) returned no "
+                "candidates after all retries; those topics may be uncited."
+            )
 
     def _safe_print(self, message: str):
         """Thread-safe printing to prevent garbled output."""
@@ -109,6 +152,8 @@ class HybridLiteratureAgent:
         with open(outline_path, "r") as f:
             outline = json.load(f)
 
+        self.enrichment_stats = self._new_enrichment_stats()
+
         outline_output_path = f"{self.output_dir}/outline_v1.json"
         unique_papers_registry: Dict[str, PaperData] = {}
         processed_tasks = set()
@@ -125,6 +170,7 @@ class HybridLiteratureAgent:
             search_tasks, outline, unique_papers_registry, processed_tasks, cutoff_date
         )
 
+        self._report_enrichment_stats()
         self._safe_print(
             f"\n✨ Final Count: {len(unique_papers_registry)} unique enriched papers retrieved."
         )
@@ -312,15 +358,25 @@ class HybridLiteratureAgent:
                 f"   🔎 Exploration [{task['section']}]: '{task['focus']}'"
             )
 
-        retry_count = 0
-        while retry_count < 3:
+        max_retries = 3
+        last_error = "no candidates returned"
+        for attempt in range(1, max_retries + 1):
             try:
                 candidates = self._discover_candidates(task, outline, cutoff_date)
                 if candidates:
                     return candidates
-                retry_count += 1
+                last_error = "no candidates returned"
             except Exception as e:
-                retry_count += 1
+                last_error = f"{type(e).__name__}: {e}"
+                self._safe_print(
+                    f"      ⚠️ Discovery attempt {attempt}/{max_retries} failed for "
+                    f"'{task['focus'][:60]}': {last_error}"
+                )
+        self._count("discovery_failed_tasks")
+        self._safe_print(
+            f"      ❌ Giving up on search task '{task['focus'][:60]}' after "
+            f"{max_retries} attempts ({last_error})."
+        )
         return []
 
     def _enrich_and_register_paper(self, cand, task, registry, cutoff_date):
@@ -328,20 +384,48 @@ class HybridLiteratureAgent:
         cand_year = getattr(cand, "year", None) or cand.get("year")
         cand_reason = getattr(cand, "reason", None) or cand.get("reason", "")
 
+        if not cand_title:
+            self._count("unexpected_error")
+            self._safe_print(f"      ⚠️ Discovery returned a candidate with no title: {cand!r}")
+            return
+
         norm_title = self._normalize_title(cand_title)
 
         with self.registry_lock:
             if norm_title in registry:
+                self._count("duplicate")
                 return
 
         try:
-            s2_data = s2_title_search(cand_title, cand_year, cutoff_date)
+            try:
+                s2_data = s2_title_search(cand_title, cand_year, cutoff_date)
+            except S2LookupError as e:
+                self._count("s2_lookup_error")
+                self._safe_print(
+                    f"      ⚠️ S2 lookup failed for '{cand_title}': {e} (paper dropped)"
+                )
+                return
+
+            if not s2_data:
+                self._count("not_found_on_s2")
+                self._safe_print(
+                    f"      -> Skipped (no confident S2 match before cutoff): '{cand_title}'"
+                )
+                return
 
             if s2_data:
                 if not self._is_paper_allowed(s2_data, cutoff_date):
+                    self._count("after_cutoff")
+                    self._safe_print(
+                        f"      -> Skipped (published after cutoff {cutoff_date}): '{s2_data.get('title')}'"
+                    )
                     return
 
                 if not s2_data.get("abstract", ""):
+                    self._count("no_abstract")
+                    self._safe_print(
+                        f"      -> Skipped (no abstract on S2): '{s2_data.get('title')}'"
+                    )
                     return
 
                 authors_list = [a["name"] for a in s2_data.get("authors", [])]
@@ -374,13 +458,22 @@ class HybridLiteratureAgent:
                 final_norm_title = self._normalize_title(full_obj.title)
 
                 with self.registry_lock:
-                    if final_norm_title not in registry:
+                    added = final_norm_title not in registry
+                    if added:
                         registry[final_norm_title] = full_obj
-                        self._safe_print(
-                            f"      -> 📚 Added enriched paper: {full_obj.title}"
-                        )
+                if added:
+                    self._count("added")
+                    self._safe_print(
+                        f"      -> 📚 Added enriched paper: {full_obj.title}"
+                    )
+                else:
+                    self._count("duplicate")
         except Exception as e:
-            pass
+            self._count("unexpected_error")
+            self._safe_print(
+                f"      ⚠️ Failed to process candidate '{cand_title}': "
+                f"{type(e).__name__}: {e} (paper dropped)"
+            )
 
     def _is_paper_allowed(self, s2_data: Dict, cutoff_date_str: str) -> bool:
         if not cutoff_date_str:
