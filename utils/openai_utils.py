@@ -117,10 +117,12 @@ def call_openai_models_with_content(
     max_retries: int = 5,
     base_interval_sec: int = 5,
     result_parsing_func: callable = parse_openai_json_results,
-    generation_configs: dict = {},
+    generation_configs: dict = None,
     check_parsed_response_not_none: bool = True,
     system_prompt: str = None,
 ):
+    if generation_configs is None:
+        generation_configs = {}
     raw_response = None
     parsed_response = None
     openai_client = get_openai_client()
@@ -177,12 +179,14 @@ def call_openai_models_with_text_prompt(
     prompt: str,
     model_name: str,
     result_parsing_func: callable = parse_openai_json_results,
-    generation_configs: dict = {},
+    generation_configs: dict = None,
     check_parsed_response_not_none: bool = True,
     max_retries: int = 5,
     base_interval_sec: int = 5,
     system_prompt: str = None,
 ):
+    if generation_configs is None:
+        generation_configs = {}
     return call_openai_models_with_content(
         content=[{"type": "text", "text": prompt}],
         model_name=model_name,
