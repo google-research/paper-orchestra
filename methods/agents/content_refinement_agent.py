@@ -16,6 +16,7 @@ import os
 import traceback
 import json
 import shutil
+from pathlib import Path
 from google.genai import types  # type: ignore
 
 from utils.pdf_utils import LatexCompilationError, compile_latex, load_paper, pdf_to_grid_images
@@ -29,6 +30,7 @@ from autoraters.agent_review import perform_review_agentreview
 from utils.llm_adapters import InvalidOutputError, MediaInput, ProviderError, TextInput
 from utils.workflow_config import WorkflowConfig, generate_for_agent
 from utils.workflow_media import render_pdf_pages
+from utils.citation_utils import citation_instructions, mark_incomplete_draft, read_unresolved
 
 from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
@@ -79,6 +81,13 @@ class ContentRefinementAgent:
         self.current_score = 0
 
     def _compile_latex(self, output_path: str, tex_name: str) -> None:
+        unresolved = read_unresolved(self.citation_map_path)
+        if unresolved:
+            path = Path(self.work_dir) / f"{tex_name}.tex"
+            path.write_text(
+                mark_incomplete_draft(path.read_text(encoding="utf-8"), unresolved),
+                encoding="utf-8",
+            )
         if not self.workflow_config:
             compile_latex(self.work_dir, output_path, tex_name)
             return
@@ -255,6 +264,9 @@ Respond in JSON format with the following structure:
             "experimental_log": self._read_file(self.experimental_log_path),
             "citations": self._read_file(self.citation_map_path),
         }
+        unresolved = read_unresolved(self.citation_map_path)
+        context_files["citations"] += citation_instructions(unresolved)
+        self.current_tex = mark_incomplete_draft(self.current_tex, unresolved)
 
         # --- STEP 0: Initial Compilation & Baseline Review ---
         print("\n=== Initial Baseline Review ===")
@@ -380,6 +392,9 @@ INSTRUCTION:
                     continue
 
                 print(f" >> New PDF saved to {cur_pdf_path}")
+                new_tex = self._read_file(
+                    os.path.join(self.work_dir, f"{cur_filename}.tex")
+                )
 
                 screenshots_dir = os.path.join(
                     self.work_dir, "pdf_screenshots", "content_refinement", f"v{i+1}"
@@ -573,6 +588,7 @@ paper_content
 ``` 
 block.
 """
+            prompt += citation_instructions(read_unresolved(self.citation_map_path))
 
             try:
                 if self.workflow_config:
@@ -609,7 +625,7 @@ block.
 
                 if os.path.exists(candidate_pdf_path):
                     print(f" >> Formatting iteration {fmt_i+1} compiled successfully.")
-                    self.current_tex = new_tex
+                    self.current_tex = self._read_file(candidate_tex_path)
                     final_valid_pdf_path = candidate_pdf_path
 
                     log_entry = {

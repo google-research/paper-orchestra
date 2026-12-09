@@ -1,14 +1,68 @@
-# LLM baseline and proposed backend contract
+# LLM backend contract and legacy baseline
 
-This document records the legacy baseline and the
-[backend migration](./llm-backend-migration-plan.md). The explicit adapter API
-is wired into the core workflow when a provider or search backend is selected.
+This document describes the configured adapter API and preserves the historical
+baseline behind the [backend migration](./llm-backend-migration-plan.md).
+The adapter API is wired into the core workflow when a provider, search backend,
+agent-model override, or explicit model-request timeout is selected.
 Configured plotting and standalone evaluators also use the adapter interfaces;
 legacy calls without configuration retain their existing paths.
 
-## Legacy provider call inventory
+## Configured workflow
 
-| Caller | Current request and response |
+Configured model requests use a positive, finite timeout in seconds, resolved
+from CLI `--llm_timeout`, then process `LLM_TIMEOUT`, then project-root `.env`
+`LLM_TIMEOUT`, then the default **1,500 seconds (25 minutes)**. It is passed
+through `WorkflowConfig` to each `LLMRequest`, including Copilot's SDK call and
+outer timeout guard. The timeout is per attempt, with up to five attempts,
+not a total workflow deadline. Low-level adapter calls that construct requests
+directly retain their own defaults. Search HTTP, preflight, and LaTeX timeouts
+are unchanged.
+
+The pipeline keeps discovery separate from model-based selection and writing.
+An unresolved citation is an individual identity/evidence outcome, not a
+service failure; see the [glossary](../GLOSSARY.md). A configured provider,
+authentication, rate-limit, network, or structured-output failure remains fatal
+after any applicable bounded retries. Configured failures do not restart the
+entire paper workflow or switch providers automatically.
+
+### Output and verification contract
+
+- Successful completion produces `<output_dir>/final_paper.pdf`. Citation
+  status is recorded separately in
+  `literature_agent_output/unresolved_citations.json`; completion does not
+  imply submission readiness.
+- Unresolved entries retain the hint, stable hint-derived ID, section, outline
+  location, reason, and available diagnostic details. A repeated hint can have
+  multiple section entries with the same ID. Reports and cached research data
+  must be treated as sensitive.
+- Local repair accepts a strict `local_citations.json` metadata manifest from
+  the input-materials directory. User attestation, cutoff checks, and optional
+  confined PDF title/abstract checks are not general claim verification.
+  The [README](../README.md#unresolved-citations-and-local-repair) defines the
+  supported fields.
+- Successful OpenAlex/Semantic Scholar responses and verified enrichment are persisted
+  immediately; cutoff filtering and model relevance selection are reapplied.
+  Search reuse does not resume a pipeline stage or cache provider failures.
+  Gemini Google Search candidate selection runs again because it combines
+  retrieval and model judgment; its Semantic Scholar enrichment is reusable.
+- Section output and refinement compilations enforce PDF draft notices and
+  unresolved-citation lists. Accepted refinement and formatting revisions retain
+  the marked compiled source for export as `final_refined_paper.tex`.
+
+On 2026-12-09, a complete live Copilot Fusion + OpenAlex non-plotting run
+produced a seven-page CVPR draft with 20 cited references and no
+undefined-citation warnings. Seven unique unresolved hints were retained across
+18 section entries and visibly marked in the PDF. This is a one-account,
+one-sample verification, not certification of paper quality or optional paths.
+See the [live verification snapshot](../README.md#live-verification-snapshot-2026-12-09)
+for configuration and limits.
+
+## Legacy provider call inventory (historical)
+
+The inventory below records the pre-migration baseline, not the current
+configured workflow or a guarantee that every unconfigured helper is unchanged.
+
+| Caller | Baseline request and response |
 | --- | --- |
 | [LLM wrapper](../utils/llm_backend_utils.py) | Routes model names containing `gpt`, `o1`, or `o3` to OpenAI and all others to Gemini. Text and image calls pass a system instruction, prompt, model and parser; PDF calls send PDF bytes to Gemini but extract text for OpenAI. Returns `raw_response` and `parsed_response`. OpenAI wrapper calls remove `temperature` and translate `system_instruction` to `system_prompt`. |
 | [OutlineAgent](../methods/agents/outline_agent.py) | Calls Gemini directly with prompt, idea, experimental log, template and guidelines as text parts. Expects parsed JSON and writes `outline.json`. |
@@ -19,13 +73,13 @@ legacy calls without configuration retain their existing paths.
 | [Plotting utilities](../utils/paper_banana_utils.py) | Use Gemini directly for text, example images, figure critique, generated plotting code and diagram image generation. Diagram generation uses a separate image model. |
 | Standalone evaluators and helpers | [Citation priority](../autoraters/citation_f1.py), [literature quality](../autoraters/lit_review_quality.py), [side-by-side literature](../autoraters/sxs_lit_review_quality.py), and [PDF reference extraction](../utils/pdf_utils.py) use the wrapper. [Side-by-side paper quality](../autoraters/sxs_paper_quality.py) uses Gemini/OpenAI directly; [citation title extraction](../utils/content_parsing_utils.py) calls Gemini directly with a hard-coded model. |
 
-### Defaults, parsers, and failure behavior
+### Baseline defaults, parsers, and failure behavior
 
-- The [CLI](../paper_writing_cli.py) defaults to
+- The original [CLI](../paper_writing_cli.py) defaulted to
   `gemini-3.1-pro-preview` for writing, reflection, and plotting, and
-  `gemini-3-pro-image-preview` for generated images. It defaults plotting to
-  false and the research cutoff to the current month. Existing model flags
-  group several agents; literature discovery ignores the writer model.
+  `gemini-3-pro-image-preview` for generated images. It defaulted plotting to
+  false and the research cutoff to the current month. Model flags grouped
+  several agents; literature discovery ignored the writer model.
 - Gemini and OpenAI JSON parsers recover some malformed JSON, including
   trailing commas. The Gemini LaTeX parser extracts a fenced block or returns
   the response as-is; the refinement parser serializes a combined JSON/LaTeX
@@ -34,20 +88,20 @@ legacy calls without configuration retain their existing paths.
   backoff; Gemini exits early for certain input/400 errors. Both pipeline
   entry points retry the complete paper workflow up to three times and return
   `False` after exhaustion.
-- Existing error handling is inconsistent: literature search can return no
-  candidates after retries and enrichment can silently discard errors;
-  section writing may return a read-error string; peer review converts errors
-  to a zero-score result; refinement may retain an earlier valid PDF after
-  errors. Gemini image generation may return `None`. These are current
-  behaviors, not desired guarantees of the new interface.
+- Baseline error handling was inconsistent: literature search could return no
+  candidates after retries and enrichment could silently discard errors;
+  section writing could return a read-error string; peer review converted errors
+  to a zero-score result; refinement could retain an earlier valid PDF after
+  errors. Gemini image generation could return `None`. These are historical
+  behaviors, not guarantees of the configured interface.
 - [Semantic Scholar lookup](../utils/scholar_utils.py) requests up to three
   title matches and can return `None` for errors or no match. Its date check
   treats a known publication date as strictly before the first day of the
   cutoff month; year-only metadata has a different rule.
 
-## Proposed provider-neutral contract
+## Provider-neutral contract
 
-The following defines observable requirements, not a prescribed class layout:
+The following defines the observable adapter requirements:
 
 1. **Request:** an explicit provider and model or routing choice; ordered text
    and image/PDF inputs with media types; an optional system instruction;
@@ -62,8 +116,8 @@ The following defines observable requirements, not a prescribed class layout:
    sets the writing provider; an existing process environment value overrides
    `.env`, and an explicit `--llm_provider` CLI option overrides both for that
    run. Reject invalid explicit values without falling back. When no provider
-   is selected, keep existing CLI behavior and legacy model-name routing until
-   a separately documented migration changes it.
+   is selected, retain legacy model-name routing. Explicit search, agent-model,
+   or timeout configuration can still activate the adapter workflow.
 
    Select models independently: resolve an agent override, then stage override,
    then run default, then the documented provider default. Explicit model flags
@@ -91,7 +145,7 @@ If a future adapter uses PDF text extraction instead of a native PDF or
 rendered-page input, that must be an explicit, documented choice; it is not
 equivalent to preserving visual information.
 
-## Future contract tests
+## Verification coverage and remaining limits
 
 The offline suite covers explicit provider selection, core workflow artifacts,
 search, media, parsing, retries, authentication, and Copilot session cleanup.
@@ -114,7 +168,7 @@ The following remain relevant to ongoing and future migration verification:
   privacy-safe metadata preserved. Live provider and search tests are opt-in
   and reported separately from offline tests.
 
-## Initial adapter API
+## Adapter API
 
 `LLMRequest` selects `gemini`, `openai`, or `copilot` explicitly and requires a
 model and ordered `TextInput`/`MediaInput` parts. `generate` is the synchronous
@@ -130,6 +184,7 @@ result = generate(LLMRequest(
     provider="copilot",
     model="fusion",
     fusion_tier="standard",  # optional
+    timeout=1500,  # seconds per attempt; direct requests otherwise default to 60
     inputs=(TextInput("Write a short outline."),),
 ))
 print(result.output)
@@ -145,9 +200,36 @@ Image support is checked against advertised model capabilities where available;
 unknown support must still be verified at execution. The text adapter does not provide search. The separate `generate_image` entry
 point supports Gemini diagram generation and rejects Copilot and OpenAI.
 Semantic Scholar discovery is separate from
-writing. Broad search results are screened by the configured writing model,
+writing. Configured paper writing can select OpenAlex or Semantic Scholar
+discovery via `LITERATURE_SEARCH` (`--literature_search` takes precedence over
+the process environment, then `.env`). OpenAlex provides normalized paper
+metadata, including reconstructed abstracts when available. Broad results
+without abstracts are skipped; required OpenAlex citations can obtain a
+verified, pre-cutoff abstract from a linked arXiv version. Individual no-match
+and unavailable/unverifiable-evidence outcomes become unresolved citations,
+not provider failures. They are reported immediately in
+`literature_agent_output/unresolved_citations.json` and omitted from BibTeX.
+The outline retains unresolved hints and locations for writers. Section writing
+and every refinement compilation enforce visible incomplete-draft warnings and
+an unresolved list; `final_paper.pdf` is not submission-ready in this state.
+This sends the public paper ID to arXiv and records the abstract source in the
+citation map. The standalone citation evaluator remains Semantic Scholar-based.
+Google candidate discovery still uses Semantic Scholar enrichment, requiring one
+exact normalized title/year match instead of fuzzy title substitution.
+Title-based reuse occurs only after evidence checks, and conflicting identities
+remain unresolved rather than inheriting another paper's citation. Provider
+failure never triggers an automatic switch. Broad search results are screened by the configured writing model,
 and only IDs returned by the search service can be selected. Relevance still
-requires human review. Rate-limit retries are bounded, and configured LaTeX
+requires human review. Authentication, exhausted rate limits/quota, network/service
+errors, and malformed structured output remain fatal. A user-verified
+`raw_materials/local_citations.json` can supply matching metadata/abstracts and
+optional confined local PDF evidence; this is not blanket claim verification.
+Successful OpenAlex/Semantic Scholar responses and verified enrichment are atomically persisted
+in the gitignored project-local `.literature_cache/`, without credentials.
+Cache hits reapply cutoff and model selection; failures and selection judgments
+are not cached. CLI refresh and clear controls do not imply pipeline resume.
+Google's combined search/model candidate selection is rerun, not cached.
+Rate-limit retries are bounded, and configured LaTeX
 compilation checks command failures without printing document-bearing compiler
 output. Gemini Google Search remains available explicitly. Copilot and OpenAI
 plotting are rejected. Gemini plotting uses explicit plotting and image models;

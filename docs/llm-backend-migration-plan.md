@@ -1,5 +1,34 @@
 # LLM backend migration plan
 
+## Implementation status: 2026-12-09
+
+This is the historical delivery plan. For current behavior and configuration,
+use the [backend contract](./llm-backend-contract.md) and
+[README](../README.md#selecting-a-writing-provider).
+
+- Gemini, OpenAI, and Copilot adapters are integrated into configured core
+  workflows. Provider selection is independent of model and search selection;
+  Copilot Fusion and per-agent model overrides are available.
+- OpenAlex, Semantic Scholar, and Gemini Google Search are independently
+  selectable. Individual citation misses now produce repairable incomplete
+  drafts, while authentication, service, and exhausted rate-limit failures
+  remain fatal without automatic provider switching.
+- Local citation manifests and optional PDF evidence support later repair.
+  Successful literature responses and verified enrichment persist across runs;
+  this is search reuse, not pipeline resume.
+- Configured model timeouts resolve from CLI, environment, then `.env`, with a
+  default of 1,500 seconds (25 minutes) per attempt and up to five attempts.
+- The non-plotting Copilot Fusion + OpenAlex path completed a full live CVPR
+  example run, including review/refinement and PDF compilation. The resulting
+  PDF was correctly marked as an incomplete draft. See the
+  [verification snapshot](../README.md#live-verification-snapshot-2026-12-09).
+- Accepted refinement/formatting revisions retain the marked compiled LaTeX for
+  export; offline regressions cover the source/PDF warning mismatch found live.
+  Gemini Google candidate judgments are rerun, while underlying Semantic Scholar
+  enrichment responses can be reused. Optional plotting and standalone
+  evaluator provider paths have offline coverage but remain unverified live.
+- Copilot/OpenAI plotting and a dedicated Claude adapter remain unsupported.
+
 ## Goal and scope
 
 Make the paper-writing pipeline usable with GitHub Copilot, without Gemini
