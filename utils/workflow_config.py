@@ -16,6 +16,7 @@
 
 import asyncio
 import hashlib
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,9 @@ class WorkflowConfig:
     agent_models: dict[str, str]
     search_provider: str
     fusion_tier: str | None
+    search_explicit: bool = False
+    timeout: float = 1500.0
+    timeout_explicit: bool = False
 
     def model_for(self, agent: str) -> str:
         stage_model = (
@@ -63,9 +67,22 @@ def resolve_workflow_config(
     search_provider: str | None = None,
     fusion_tier: str | None = None,
     dotenv_path: str | Path | None = None,
+    timeout: float | None = None,
 ) -> WorkflowConfig:
     env_file = dotenv_path or Path(__file__).resolve().parent.parent / ".env"
     env_values = dotenv_values(env_file)
+    timeout_explicit = timeout is not None or "LLM_TIMEOUT" in os.environ or "LLM_TIMEOUT" in env_values
+    timeout_setting = timeout if timeout is not None else os.environ.get(
+        "LLM_TIMEOUT", env_values.get("LLM_TIMEOUT", 1500.0)
+    )
+    try:
+        if timeout_setting is None or isinstance(timeout_setting, bool):
+            raise ValueError
+        request_timeout = float(timeout_setting)
+        if not math.isfinite(request_timeout) or request_timeout <= 0:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise ConfigurationError("LLM timeout must be a positive, finite number of seconds.") from None
     provider = provider_override
     if provider is None:
         if "LLM_PROVIDER" in os.environ:
@@ -78,8 +95,16 @@ def resolve_workflow_config(
             raise ConfigurationError("Unknown LLM provider.")
     if default_model is None and provider in (None, "gemini"):
         default_model = "gemini-3.1-pro-preview"
-    if search_provider is not None and search_provider not in ("gemini_google", "semantic_scholar"):
-        raise ConfigurationError("Unknown literature search provider.")
+    if search_provider is None:
+        if "LITERATURE_SEARCH" in os.environ:
+            search_provider = os.environ["LITERATURE_SEARCH"]
+        elif "LITERATURE_SEARCH" in env_values:
+            search_provider = env_values["LITERATURE_SEARCH"] or ""
+    search_explicit = search_provider is not None
+    if search_provider is not None:
+        search_provider = search_provider.strip().lower()
+        if search_provider not in ("gemini_google", "semantic_scholar", "openalex"):
+            raise ConfigurationError("Unknown literature search provider.")
     if fusion_tier is not None and (
         provider != "copilot"
         or fusion_tier not in ("standard", "high", "max")
@@ -96,6 +121,9 @@ def resolve_workflow_config(
             "semantic_scholar" if provider in ("copilot", "openai") else "gemini_google"
         ),
         fusion_tier=fusion_tier,
+        search_explicit=search_explicit,
+        timeout=request_timeout,
+        timeout_explicit=timeout_explicit,
     )
 
 
@@ -114,6 +142,7 @@ def generate_for_agent(
     response = generate(LLMRequest(
         provider=provider, model=model, inputs=inputs, system_instruction=system_instruction,
         output_mode=output_mode, fusion_tier=tier, max_attempts=5,
+        timeout=config.timeout,
         generation_options=generation_options or {},
     ))
     if response.actual_model or response.fusion_source_model:

@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, patch
 import sys
 from types import SimpleNamespace
 
-from utils.workflow_config import resolve_workflow_config, validate_workflow
+from utils.workflow_config import generate_for_agent, resolve_workflow_config, validate_workflow
 from utils.llm_adapters import ConfigurationError, InvalidOutputError, UnsupportedCapabilityError
 import paper_writing_cli
 from methods.agents.outline_agent import OutlineAgent
@@ -27,6 +27,51 @@ from autoraters.agent_review import perform_review_agentreview
 
 
 class WorkflowConfigurationTests(unittest.TestCase):
+    def test_timeout_default_precedence_and_request_propagation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / ".env"
+            with patch.dict("os.environ", {}, clear=True):
+                config = resolve_workflow_config(dotenv_path=env_file)
+                self.assertEqual(config.timeout, 1500.0)
+                self.assertFalse(config.timeout_explicit)
+                with patch("utils.workflow_config.generate") as generate:
+                    generate_for_agent(config, "outline", (), "text")
+                    self.assertEqual(generate.call_args.args[0].timeout, 1500.0)
+                env_file.write_text("LLM_TIMEOUT=900\n", encoding="utf-8")
+                config = resolve_workflow_config(dotenv_path=env_file)
+                self.assertEqual(config.timeout, 900.0)
+                self.assertTrue(config.timeout_explicit)
+                with patch.dict("os.environ", {"LLM_TIMEOUT": "1200"}):
+                    self.assertEqual(resolve_workflow_config(dotenv_path=env_file).timeout, 1200.0)
+                    config = resolve_workflow_config(
+                        provider_override="copilot", default_model="fusion",
+                        timeout=1800.5, dotenv_path=env_file,
+                    )
+                self.assertEqual(config.timeout, 1800.5)
+                with patch("utils.workflow_config.generate") as generate:
+                    for agent in ("outline", "literature", "section", "review", "refinement", "formatting"):
+                        generate_for_agent(config, agent, (), "text")
+                        self.assertEqual(generate.call_args.args[0].timeout, 1800.5)
+
+    def test_invalid_timeouts_fail_without_falling_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / ".env"
+            for value in ("", "0", "-1", "nan", "inf", "not-a-number"):
+                with self.subTest(value=value), patch.dict("os.environ", {}, clear=True):
+                    env_file.write_text(f"LLM_TIMEOUT={value}\n", encoding="utf-8")
+                    with self.assertRaises(ConfigurationError):
+                        resolve_workflow_config(dotenv_path=env_file)
+                    env_file.write_text("LLM_TIMEOUT=1500\n", encoding="utf-8")
+                    with patch.dict("os.environ", {"LLM_TIMEOUT": value}), self.assertRaises(ConfigurationError):
+                        resolve_workflow_config(dotenv_path=env_file)
+            for value in (0, -1, float("nan"), float("inf"), True):
+                with self.subTest(value=value), patch.dict("os.environ", {}, clear=True), \
+                     self.assertRaises(ConfigurationError):
+                    resolve_workflow_config(timeout=value, dotenv_path=env_file)
+            env_file.write_text("LLM_TIMEOUT\n", encoding="utf-8")
+            with patch.dict("os.environ", {}, clear=True), self.assertRaises(ConfigurationError):
+                resolve_workflow_config(dotenv_path=env_file)
+
     def test_explicit_copilot_model_does_not_inherit_legacy_gemini_defaults(self):
         with patch.dict("os.environ", {}, clear=True):
             config = resolve_workflow_config(
@@ -87,6 +132,72 @@ class WorkflowConfigurationTests(unittest.TestCase):
                     fusion_tier="high",
                     dotenv_path="/nonexistent/paper-orchestra-test.env",
                 )
+
+    def test_literature_search_precedence_and_invalid_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / ".env"
+            env_file.write_text("LITERATURE_SEARCH=openalex\n", encoding="utf-8")
+            with patch.dict("os.environ", {}, clear=True):
+                config = resolve_workflow_config(dotenv_path=env_file)
+                self.assertEqual(config.search_provider, "openalex")
+                with patch.dict("os.environ", {"LITERATURE_SEARCH": "semantic_scholar"}):
+                    self.assertEqual(resolve_workflow_config(dotenv_path=env_file).search_provider,
+                                     "semantic_scholar")
+                    self.assertEqual(resolve_workflow_config(
+                        search_provider="gemini_google", dotenv_path=env_file
+                    ).search_provider, "gemini_google")
+                for invalid in ("", "unknown"):
+                    with patch.dict("os.environ", {"LITERATURE_SEARCH": invalid}):
+                        with self.assertRaises(ConfigurationError):
+                            resolve_workflow_config(dotenv_path=env_file)
+            env_file.write_text("LITERATURE_SEARCH\n", encoding="utf-8")
+            with patch.dict("os.environ", {}, clear=True), self.assertRaises(ConfigurationError):
+                resolve_workflow_config(dotenv_path=env_file)
+
+    def test_cli_passes_environment_settings_without_explicit_writing_provider(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            materials = root / "materials"
+            materials.mkdir()
+            args = ["paper_writing_cli.py", "--raw_materials_dir", str(materials),
+                    "--latex_template_dir", str(root / "template"),
+                    "--output_dir", str(root / "output")]
+            for environment, field, expected in (
+                ({"LITERATURE_SEARCH": "openalex"}, "search_provider", "openalex"),
+                ({"LLM_TIMEOUT": "1800"}, "timeout", 1800.0),
+            ):
+                with self.subTest(field=field), patch.object(sys, "argv", args), \
+                     patch.dict("os.environ", environment, clear=True), \
+                     patch("utils.workflow_config.dotenv_values", return_value={}), \
+                     patch("paper_writing_cli.validate_workflow"), \
+                     patch("methods.paper_writer.write_single_paper") as pipeline:
+                    paper_writing_cli.main()
+                self.assertEqual(getattr(pipeline.call_args.kwargs["workflow_config"], field), expected)
+
+    def test_cli_dotenv_search_is_passed_to_both_pipelines(self):
+        for plotting, module in (("false", "methods.paper_writer"),
+                                 ("true", "methods.paper_writer_with_plotting")):
+            with self.subTest(plotting=plotting), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                materials = root / "materials"
+                materials.mkdir()
+                args = ["paper_writing_cli.py", "--raw_materials_dir", str(materials),
+                        "--latex_template_dir", str(root / "template"),
+                        "--output_dir", str(root / "output"), "--use_plotting", plotting,
+                        "--refresh_literature_cache", "--clear_literature_cache", "--llm_timeout", "1800"]
+                with patch.object(sys, "argv", args), patch.dict("os.environ", {}, clear=True), \
+                     patch("utils.workflow_config.dotenv_values", return_value={
+                         "LITERATURE_SEARCH": "openalex", "LLM_TIMEOUT": "900",
+                     }), \
+                     patch("paper_writing_cli.validate_workflow"), \
+                     patch("paper_writing_cli.LiteratureCache") as cache, \
+                     patch(f"{module}.write_single_paper") as pipeline:
+                    paper_writing_cli.main()
+                self.assertEqual(pipeline.call_args.kwargs["workflow_config"].search_provider, "openalex")
+                self.assertEqual(pipeline.call_args.kwargs["workflow_config"].timeout, 1800.0)
+                self.assertTrue(cache.call_args.kwargs["refresh"])
+                cache.return_value.clear.assert_called_once()
+                self.assertIs(pipeline.call_args.kwargs["literature_cache"], cache.return_value)
 
     def test_cli_passes_explicit_provider_and_model_to_pipeline(self):
         with tempfile.TemporaryDirectory() as directory:

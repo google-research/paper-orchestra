@@ -202,11 +202,11 @@ class AgentBaselineTests(unittest.TestCase):
             with patch.object(
                 literature_review_agent, "call_gemini_with_contents", side_effect=respond
             ) as llm, patch.object(
-                literature_review_agent, "s2_title_search", return_value=metadata
+                literature_review_agent, "search_scholarly_papers", return_value=[metadata]
             ) as scholar, patch("time.sleep"):
                 agent.run(str(outline_path), cutoff_date="2024-09")
 
-            scholar.assert_called_once_with("Grounded Methods", 2020, "2024-09")
+            scholar.assert_called_once_with("Grounded Methods", limit=3)
             discovery, synthesis = llm.call_args_list
             self.assertEqual(discovery.kwargs["model_name"], "gemini-3-flash-preview")
             self.assertIn("find foundational work", discovery.kwargs["contents"][0])
@@ -223,7 +223,7 @@ class AgentBaselineTests(unittest.TestCase):
             self.assertIn(key, updated["intro_related_work_plan"]["introduction_strategy"]
                           ["citation_candidates"])
 
-    def test_literature_search_returns_no_candidates_after_three_errors(self):
+    def test_literature_search_does_not_hide_service_errors(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             agent = literature_review_agent.HybridLiteratureAgent(
@@ -233,8 +233,9 @@ class AgentBaselineTests(unittest.TestCase):
             task = {"section": "Introduction", "focus": "query", "search_type": "exploration"}
             with patch.object(agent, "_discover_candidates", side_effect=RuntimeError("offline")) \
                     as discover, contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(agent._process_search_task_google(task, {}, "2024-09"), [])
-            self.assertEqual(discover.call_count, 3)
+                with self.assertRaisesRegex(RuntimeError, "offline"):
+                    agent._process_search_task_google(task, {}, "2024-09")
+            self.assertEqual(discover.call_count, 1)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,7 @@ from utils.gemini_utils import parse_gemini_latex_results
 from utils.llm_backend_utils import call_llm_with_images
 from utils.llm_adapters import MediaInput, TextInput, UnsupportedCapabilityError
 from utils.workflow_config import WorkflowConfig, generate_for_agent
+from utils.citation_utils import citation_instructions, mark_incomplete_draft, read_unresolved
 from utils.workflow_media import render_pdf_pages
 
 import json
@@ -125,7 +126,11 @@ class SectionWritingAgent:
         if not citation_map:
             return "No citation data provided."
 
-        context = "### REFERENCE LIBRARY (Use these keys for \\cite{})\n"
+        context = (
+            "### REFERENCE LIBRARY (Use these keys for \\cite{})\n"
+            "Bibliographic identity, abstracts, and user-supplied PDFs do not verify every claim. "
+            "Do not infer support beyond the supplied evidence.\n"
+        )
         for key, data in citation_map.items():
             title = data.get("title", "Unknown Title")
             authors_list = data.get("authors", [])
@@ -138,7 +143,10 @@ class SectionWritingAgent:
             context += f"--- Key: {key} ---\n"
             context += f"Title: {title}\n"
             context += f"Authors: {authors} ({year})\n"
-            context += f"Abstract: {abstract}\n\n"
+            context += f"Abstract: {abstract}\n"
+            if data.get("abstract_source"):
+                context += f"Evidence source: {data['abstract_source']}\n"
+            context += "\n"
         return context
 
     def run(self, output_path: str) -> str:
@@ -216,6 +224,8 @@ Here are the input materials for the paper.
 """
 
         print(" > Generating paper content with Multimodal Images...")
+        unresolved = read_unresolved(self.citation_map_path)
+        user_prompt += citation_instructions(unresolved)
         if self.workflow_config:
             inputs: list[TextInput | MediaInput] = [TextInput(user_prompt)]
             for figure in figures_info:
@@ -250,6 +260,7 @@ Here are the input materials for the paper.
             )
             cleaned_latex = response_dict["parsed_response"]
 
+        cleaned_latex = mark_incomplete_draft(cleaned_latex, unresolved)
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(cleaned_latex)
 

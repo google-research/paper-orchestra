@@ -3,9 +3,9 @@
 <div align="center"><sup>1</sup>Google Cloud AI Research</div>
 <br><br>
 
-PaperOrchestra is a multi-agent framework for automated AI research paper writing. It flexibly transforms unconstrained pre-writing materials (ideas and experimental logs) into submission-ready LaTeX manuscripts, including comprehensive literature synthesis and generated visuals, such as plots and conceptual diagrams.
+PaperOrchestra is a multi-agent framework for automated AI research paper writing. It transforms pre-writing materials (ideas and experimental logs) into LaTeX drafts and compiled PDFs, including literature synthesis and optional generated visuals, such as plots and conceptual diagrams. Generated papers require human review; successful compilation does not establish citation completeness, scientific validity, or submission readiness.
 
-Acting like an orchestrated team of specialized agents, it handles outline generation, literature review, section writing, content refinement, and plotting to close the gap between raw research materials and submission ready papers.
+Acting like an orchestrated team of specialized agents, it handles outline generation, literature review, section writing, content refinement, and optional plotting. Individual unresolved citations produce a visibly marked incomplete draft rather than stopping the paper.
 
 <div align="center">
   <img src="assets/overview.png" alt="PaperOrchestra Overview" width="90%"/>
@@ -14,9 +14,11 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
 ## Key Features
 
 - **Multi-Agent Pipeline**: Orchestrates specialized agents (Outline, Literature Review, Section Writing, Content Refinement, Plotting) for end-to-end paper generation.
-- **Comprehensive Literature Synthesis**: Automatically searches, prioritizes, and integrates relevant literature into the manuscript.
-- **Visuals Generation**: Generates plots and supports the inclusion of conceptual diagrams.
-- **LaTeX Automation**: Produces submission-ready LaTeX manuscripts adhering to target conference templates.
+- **Configurable Writing Providers**: Select Gemini, OpenAI, or GitHub Copilot, including Copilot Fusion and per-agent model overrides.
+- **Independent Literature Discovery**: Search with OpenAlex, Semantic Scholar, or Gemini Google Search; writing-provider selection does not imply search capability.
+- **Repairable Citations and Search Reuse**: Report unresolved hints, accept user-verified local citation metadata, and persist successful lookups across runs.
+- **Visuals Generation**: Gemini plotting can generate plots and conceptual diagrams; non-plotting workflows can use supplied figures.
+- **LaTeX Automation**: Generates manuscripts using target conference templates, compiles PDFs, and visibly marks drafts with unresolved citations.
 
 ## Installation
 
@@ -35,6 +37,10 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
     # If you want to use OpenAI models, you need to specify OPENAI_API_KEY
     
     SEMANTIC_SCHOLAR_API_KEY=your_semantic_scholar_api_key
+    # OPENALEX_API_KEY=your_optional_openalex_api_key
+    # LITERATURE_SEARCH=openalex
+    # LLM_PROVIDER=copilot
+    # LLM_TIMEOUT=1500  # seconds per model attempt; default is 25 minutes
     OPENAI_API_KEY=your_openai_api_key
     VERTEX_AI_PROJECT=your_vertex_ai_project
     VERTEX_AI_LOCATION=your_vertex_ai_location
@@ -44,6 +50,14 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
     SMTP_EMAIL=your_email
     SMTP_PASSWORD=your_password
     ```
+
+    Configure only the credentials needed for your chosen providers. Copilot
+    uses its own authentication rather than a Gemini/OpenAI API key; see
+    [Copilot setup](#copilot-setup-and-verification). Keep `.env` private.
+
+3.  **PDF Compilation**: Install local `pdflatex` and `bibtex` executables and
+    the LaTeX packages required by the chosen template. Python dependencies
+    alone do not provide a complete LaTeX installation.
 
 ## Dataset
 
@@ -65,23 +79,63 @@ python paper_writing_cli.py \
   --raw_materials_dir /path_to_your_raw_materials/ \
   --latex_template_dir /path_to_your_latex_template/ \
   --output_dir /path_to_your_output_folder/ \
-  --use_plotting true
+  --use_plotting false
 ```
+
+Supply existing figures for the non-plotting path. To generate figures with
+Gemini instead, use `--use_plotting true`; this is not supported with Copilot
+or OpenAI writing.
 
 ### Key Arguments
 *   `--raw_materials_dir`: (Required) Directory containing the raw materials (e.g., idea and experimental log).
 *   `--latex_template_dir`: (Required) Directory containing the LaTeX template (e.g., `templates/cvpr2025`).
 *   `--output_dir`: Directory to output the generated paper. If not specified, an automatic folder with a timestamp is created.
+*   `--idea_filename`: Idea document filename (CLI default: `idea_sparse.md`).
+*   `--experimental_log_filename`: Experimental log filename (default: `experimental_log.md`).
+*   `--research_cutoff YYYY-MM`: Only use literature verified before the first
+    day of this month; defaults to the current month.
 *   `--use_plotting`: Enable the plotting agent workflow to generate figures from code (Default: `False`).
 *   `--writer_model_name`: LLM for writer and literature agents.
 *   `--reflection_model_name`: LLM for reflection agents.
 *   `--llm_provider`: Explicit writing provider (`gemini`, `openai`, or `copilot`).
 *   `--llm_model`: Default model for the selected provider.
+*   `--llm_timeout SECONDS`: Model request timeout per attempt (default:
+    `1500`, or 25 minutes). Overrides `LLM_TIMEOUT` in the environment and `.env`.
 *   `--llm_agent_model AGENT=MODEL`: Override `outline`, `literature`, `section`,
     `review`, `refinement`, or `formatting`; repeat for multiple agents.
 *   `--llm_fusion_tier`: Optional Copilot Fusion tier (`standard`, `high`, or `max`).
-*   `--literature_search`: Select `semantic_scholar` or `gemini_google`
-    independently of the writing provider.
+*   `--literature_search`: Select `semantic_scholar`, `openalex`, or
+    `gemini_google` independently of the writing provider.
+*   `--refresh_literature_cache`: Bypass saved literature responses and replace
+    them with fresh successful responses.
+*   `--clear_literature_cache`: Delete saved literature-response entries before
+    starting the run.
+
+### Outputs and draft status
+
+The CLI copies inputs into `<output_dir>/raw_materials/`. A successful run
+produces the outputs below; failures can leave intermediate files and a
+citation report without a final PDF.
+
+| Output under `<output_dir>/` | Purpose |
+| --- | --- |
+| `final_paper.pdf` | Compiled paper; the filename does **not** mean submission-ready. |
+| `outline.json` | Updated outline with citation candidates and unresolved-citation locations. |
+| `literature_agent_output/references.bib` | Bibliography for enriched papers available to the writers; not all retrieved papers are necessarily cited. |
+| `literature_agent_output/citation_map.json` | Citation keys, metadata, abstracts, and available abstract provenance. |
+| `literature_agent_output/unresolved_citations.json` | Citation status and repair details, persisted even if a later stage fails. |
+| `latex_writeup/raw_draft_paper.tex` | Full draft before refinement. |
+| `content_refinement_workdir/final_refined_paper.tex` | Exported refined source, retaining draft warnings from the accepted compiled candidate. |
+
+When the citation report has unresolved entries, the PDF is an **incomplete
+draft** with visible warnings and citation-needed markers. A hint can occur in
+multiple sections, so report-entry counts can exceed the number of unique
+citation IDs. Fix missing evidence using [local citation repair](#unresolved-citations-and-local-repair).
+
+Refinement and formatting retain the marked source used for the accepted PDF,
+so exported LaTeX also carries the deterministic draft warning and unresolved
+list. Preserve the citation report when independently recompiling or distributing
+the source; warnings do not replace evidence repair.
 
 ### Interactive Demo
 
@@ -96,7 +150,7 @@ python -m unittest discover -s tests -v
 ```
 
 The tests mock provider and search calls; they do not require API credentials.
-See the [LLM baseline and proposed contract](docs/llm-backend-contract.md).
+See the [backend contract and legacy baseline](docs/llm-backend-contract.md).
 
 ### Selecting a writing provider
 
@@ -109,26 +163,137 @@ Models resolve in this order: agent override, writer/reflection stage override
 provider default. Gemini has a default; Copilot and OpenAI require explicit
 models. Fusion is an explicit Copilot model choice, not a provider default.
 
-For example, after configuring Copilot below:
+Configured model requests default to **25 minutes (1,500 seconds) per attempt**.
+Set a different timeout in the project-root `.env`:
+
+```dotenv
+LLM_TIMEOUT=1500
+```
+
+Precedence is `--llm_timeout` > process `LLM_TIMEOUT` > `.env` `LLM_TIMEOUT` >
+the 1,500-second default. Values must be positive, finite numbers of seconds.
+For example, `--llm_timeout 1800` allows 30 minutes per attempt. An explicit
+timeout also opts CLI runs without a selected provider into the configured
+adapter path, retaining model-name provider routing. It applies to all configured
+writing, review, refinement, and formatting requests, not literature-service HTTP
+calls, capability checks, or LaTeX compilation. Retries remain bounded at five
+attempts, so repeated timeouts can take roughly 125 minutes plus backoff at the
+default; this is not a 25-minute limit for the whole workflow.
+
+For example, after [authenticating with Copilot](#copilot-setup-and-verification):
 
 ```bash
 python paper_writing_cli.py \
   --raw_materials_dir /path/to/materials \
   --latex_template_dir templates/cvpr2025 \
   --output_dir ./paper_output_copilot \
-  --llm_provider copilot --llm_model fusion --use_plotting false
+  --idea_filename idea_sparse.md \
+  --llm_provider copilot --llm_model fusion \
+  --literature_search openalex --llm_timeout 1500 \
+  --use_plotting false
 ```
 
-Copilot and OpenAI default to Semantic Scholar discovery; Gemini and legacy
-runs default to Gemini Google Search. Selecting `gemini_google` explicitly
-requires Gemini access even when another provider writes the paper. Semantic
-Scholar receives search queries derived from the research materials; its API
-key is optional but subject to its service limits. Records without a verifiable
-date before the cutoff are excluded. The selected writing model screens broad
-results for relevance and selects targeted citations from returned records; its
+The command runs outline generation, discovery and literature synthesis,
+section writing, review/refinement, formatting, and PDF compilation with live
+services. It can incur provider usage and sends research materials to the
+selected writing provider and search service.
+
+### Selecting literature discovery
+
+Set `LITERATURE_SEARCH=openalex` or `LITERATURE_SEARCH=semantic_scholar` in
+`.env` to select literature discovery. `--literature_search` overrides the
+process environment, which overrides `.env`. When unset, Copilot and OpenAI
+default to Semantic Scholar; Gemini and legacy runs default to Gemini Google
+Search. Google Search requires Gemini access and still uses Semantic Scholar
+for enrichment.
+
+OpenAlex and Semantic Scholar receive search queries derived from the research
+materials. Both allow access without a key, subject to shared rate or usage
+limits. For OpenAlex, `OPENALEX_API_KEY` is optional and its API has usage
+budgets and potentially paid usage; see [OpenAlex pricing](https://help.openalex.org/access/pricing/).
+Records without a verifiable date before the cutoff are excluded. Broad-search
+records without an abstract are skipped. For a required OpenAlex citation
+without an abstract, the workflow requests the linked arXiv paper's first
+version and checks its identity and date before using the abstract. If it cannot
+verify an abstract, that citation is reported as unresolved; it does not switch
+search providers. The arXiv request discloses the public paper ID and may reveal
+research interests. The selected writing model screens broad results for
+relevance and selects targeted citations from returned records; its
 judgment is not a guarantee of relevance, so review citations manually.
+If a targeted search finds no match, the writing model may use the idea and
+experimental log to create a shorter query for one additional search with the
+same provider. The original hint is still used to verify the selected result;
+unresolved citations are logged as errors and omitted from the bibliography.
 Rate-limited requests are retried with bounded delays; unsuccessful discovery
-fails visibly.
+service requests still fail visibly without switching providers. This selection
+applies to the paper-writing workflow, not the standalone citation evaluator.
+Provider selection never automatically falls back to another search service.
+
+### Unresolved citations and local repair
+
+A missing citation match or unverifiable abstract no longer stops paper writing.
+The workflow logs an `ERROR` with a stable citation ID and writes
+`<output_dir>/literature_agent_output/unresolved_citations.json` immediately,
+even if a later writing stage fails. The report includes the hint, affected
+section, outline location, and diagnostic details. Treat it as sensitive research
+data. Authentication, exhausted quota/rate limits, service/network failures, and
+malformed model/provider responses still stop the run; they are not citation misses.
+
+Writers are instructed to mark affected passages with `[citation needed: ID]`,
+never invented references. Section writing and every refinement compilation also
+deterministically add a draft warning and an unresolved-citation list to the
+PDF, even if a model omits the markers. The output remains named
+`final_paper.pdf` for compatibility, but **it is an incomplete draft, not
+submission-ready**, whenever the report contains unresolved citations.
+
+To repair a citation on the next run, put `local_citations.json` in the input
+raw-materials directory. Supply a JSON array with verified metadata:
+
+```json
+[
+  {
+    "hint": "Exact hint copied from unresolved_citations.json",
+    "title": "Verified paper title",
+    "authors": ["Verified Author"],
+    "year": 2020,
+    "abstract": "Replace this with the verified abstract.",
+    "verified": true
+  }
+]
+```
+
+Replace the example values with evidence you have checked. `verified: true` is
+your attestation, not automatic claim verification. Hint matching ignores case
+and surrounding whitespace, not different wording; update the hint if a new
+outline changes it. Matched local records bypass remote lookup and generate
+BibTeX automatically. Optional fields: `venue`, `url`, `publication_date`
+(`YYYY-MM-DD`, agreeing with `year`), and `pdf` (a path inside the input
+raw-materials directory). If supplied, the PDF must contain the provided title
+and abstract; image-only PDFs need text extraction/OCR before use. Its full text
+is not automatically supplied to writers or treated as support for all claims.
+The research cutoff still applies: papers from the cutoff year need an exact
+publication date before the cutoff month. Invalid local manifests fail explicitly.
+
+### Reusing literature searches
+
+Successful OpenAlex/Semantic Scholar responses (including empty results) and verified arXiv
+abstract enrichment are saved immediately in the project-local
+`.literature_cache/`, including during runs that later fail. Subsequent runs reuse
+matching provider/request results, but reapply cutoff filtering and model
+selection. Failed requests and model relevance judgments are not cached.
+Gemini Google Search combines retrieval with model candidate selection, so that
+step runs again; its Semantic Scholar enrichment responses can still be reused.
+Enrichment requires an exact normalized title and matching year, rather than a
+fuzzy title substitution. Ambiguous identities become unresolved citations.
+This is response reuse, not a workflow checkpoint/resume mechanism.
+
+Use `--refresh_literature_cache` to bypass saved responses and replace them with
+fresh successes, or `--clear_literature_cache` to delete saved response entries
+before a run. Corrupt entries fail explicitly; refresh or clear them to recover.
+The cache is gitignored but contains potentially sensitive titles and abstracts.
+Do not share it. No API credentials are stored in cache keys or payloads.
+
+### Figures and compiled PDFs
 
 The configured non-plotting workflow sends figures as images. For Copilot and
 OpenAI, PDF pages are rendered into PNG images for refinement: their visual
@@ -202,10 +367,35 @@ Optionally set `COPILOT_TEST_FUSION_TIER=standard`, `high`, or `max` when
 using `fusion`. The smoke test sends a fixed, non-research prompt to Copilot
 and may incur usage or charges. Other offline tests do not contact providers.
 Fusion text and a synthetic image have been checked with one account; other
-models and tiers have not been verified. The full Copilot paper workflow has
-only been tested with mocked providers and search, not with live sample
-materials. Fusion routing can vary between runs, affecting reproducibility,
-latency, and usage or cost; actual model attribution is logged only when exposed.
+models and tiers have not been verified.
+
+#### Live verification snapshot: 2026-12-09
+
+The complete **non-plotting Copilot Fusion + OpenAlex** workflow was run with
+the public [CVPR demo materials](frontend/examples/cvpr_example.json), the
+CVPR 2025 template, a `2026-12` research cutoff, and `--llm_timeout 1500`.
+Outline, literature, section writing, review, refinement, formatting, and local
+PDF compilation all executed against real services:
+
+- The run retrieved 47 enriched paper records and produced a seven-page PDF
+  citing 20 references, with no undefined-citation warnings.
+- Seven unique unresolved citation hints appeared in 18 section-specific
+  report entries. Their IDs and the incomplete-draft warning were verified in
+  the PDF; citation misses did not abort the run.
+- Successful search/enrichment responses persisted in the project cache.
+- The run exposed an exported-source warning mismatch. Subsequent offline
+  regressions verify corrected exports after both refinement and formatting;
+  previously generated outputs are not retroactively changed.
+
+An earlier run reached literature synthesis but exhausted five attempts at the
+former 60-second timeout. The successful full run used the new 25-minute
+per-attempt timeout. This verifies completion for one account and sample, not
+general paper quality, all models/tiers, the Streamlit UI, plotting, or standalone
+evaluators. The offline snapshot at the time was 130 passing tests and one
+opt-in live test skipped; live runs are reported separately.
+
+Fusion routing can vary between runs, affecting reproducibility, latency, and
+usage or cost; actual model attribution is logged only when exposed.
 The adapter disables tools, custom instructions, skills, hooks, and memory for
 its Copilot sessions, and does not approve permission requests. The Copilot
 runtime may still persist session data locally. Requests and research material

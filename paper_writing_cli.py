@@ -17,9 +17,11 @@ import sys
 import os
 import shutil
 from datetime import datetime
+from pathlib import Path
 
 from utils.llm_adapters import ConfigurationError
 from utils.workflow_config import has_figure_files, resolve_workflow_config, validate_workflow
+from utils.literature_cache import LiteratureCache
 
 
 def main():
@@ -65,13 +67,25 @@ def main():
     parser.add_argument("--llm_provider", help="Writing provider: gemini, openai, or copilot.")
     parser.add_argument("--llm_model", help="Default model for the selected provider.")
     parser.add_argument(
+        "--llm_timeout", type=float, metavar="SECONDS",
+        help="Per-attempt model request timeout. Overrides LLM_TIMEOUT in the environment or .env; default: 1500 seconds (25 minutes).",
+    )
+    parser.add_argument(
         "--llm_agent_model", action="append", default=[], metavar="AGENT=MODEL",
         help="Override the model for outline, literature, section, review, refinement, or formatting.",
     )
     parser.add_argument("--llm_fusion_tier", choices=("standard", "high", "max"))
     parser.add_argument(
-        "--literature_search", choices=("gemini_google", "semantic_scholar"),
+        "--literature_search", choices=("gemini_google", "semantic_scholar", "openalex"),
         help="Literature discovery backend, independent of the writing provider.",
+    )
+    parser.add_argument(
+        "--refresh_literature_cache", action="store_true",
+        help="Bypass saved literature responses and replace them with fresh successful responses.",
+    )
+    parser.add_argument(
+        "--clear_literature_cache", action="store_true",
+        help="Delete saved literature responses before starting this workflow.",
     )
     parser.add_argument(
         "--research_cutoff",
@@ -102,6 +116,10 @@ def main():
     )
 
     args = parser.parse_args()
+    literature_cache = LiteratureCache(
+        Path(__file__).resolve().parent / ".literature_cache",
+        refresh=args.refresh_literature_cache,
+    )
 
     agent_models = {}
     for override in args.llm_agent_model:
@@ -120,6 +138,7 @@ def main():
             agent_models=agent_models,
             search_provider=args.literature_search,
             fusion_tier=args.llm_fusion_tier,
+            timeout=args.llm_timeout,
         )
         for agent in ("outline", "literature", "section", "review", "refinement", "formatting"):
             config.model_for(agent)
@@ -137,7 +156,10 @@ def main():
         )
         sys.exit(1)
 
-    if config.provider or args.literature_search or agent_models:
+    use_configured_workflow = bool(
+        config.provider or config.search_explicit or config.timeout_explicit or agent_models
+    )
+    if use_configured_workflow:
         try:
             validate_workflow(config, requires_section_images=has_figure_files(args.raw_materials_dir))
         except ConfigurationError as exc:
@@ -150,6 +172,8 @@ def main():
         base_dir = f"./paper_output_{timestamp}"
 
     os.makedirs(base_dir, exist_ok=True)
+    if args.clear_literature_cache:
+        literature_cache.clear()
 
     target_raw_materials = os.path.join(base_dir, "raw_materials")
     if os.path.abspath(target_raw_materials) != os.path.abspath(args.raw_materials_dir):
@@ -198,7 +222,8 @@ def main():
             image_model_name=args.image_model_name,
             research_cutoff=args.research_cutoff,
             plotting_max_critic_rounds=args.plotting_max_critic_rounds,
-            **({"workflow_config": config} if config.provider or args.literature_search or agent_models else {}),
+            literature_cache=literature_cache,
+            **({"workflow_config": config} if use_configured_workflow else {}),
         )
     else:
         from methods.paper_writer import write_single_paper
@@ -215,7 +240,8 @@ def main():
             writer_model_name=config.model_for("section"),
             reflection_model_name=config.model_for("refinement"),
             research_cutoff=args.research_cutoff,
-            **({"workflow_config": config} if config.provider or args.literature_search or agent_models else {}),
+            literature_cache=literature_cache,
+            **({"workflow_config": config} if use_configured_workflow else {}),
         )
 
 

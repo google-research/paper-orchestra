@@ -20,6 +20,7 @@ import json
 import time
 import tqdm
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor
 from methods.agents.outline_agent import OutlineAgent
@@ -33,6 +34,8 @@ from utils.common_utils import (
 )
 from utils.llm_adapters import ConfigurationError
 from utils.workflow_config import WorkflowConfig, has_figure_files, validate_workflow
+from utils.literature_cache import LiteratureCache
+from utils.citation_utils import read_unresolved
 
 
 def write_single_paper(
@@ -47,7 +50,10 @@ def write_single_paper(
     research_cutoff: str = "2024-11",
     plotting_max_critic_rounds: int = 3,
     workflow_config: WorkflowConfig | None = None,
+    literature_cache: LiteratureCache | None = None,
 ):
+    if literature_cache is None:
+        literature_cache = LiteratureCache(Path(__file__).resolve().parents[1] / ".literature_cache")
     agent_options = {"workflow_config": workflow_config} if workflow_config else {}
     if workflow_config:
         if workflow_config.provider in ("copilot", "openai"):
@@ -135,6 +141,7 @@ def write_single_paper(
                     output_dir=literature_agent_output_dir,
                     model_name=workflow_config.model_for("literature") if workflow_config else writer_model_name,
                     max_workers=3,
+                    literature_cache=literature_cache,
                     **agent_options,
                 )
                 literature_agent.run(
@@ -264,6 +271,9 @@ def write_single_paper(
                 f" >> Copying final PDF from  {content_refinment_agent_output_pdf_path} to {final_pdf_path}...\n"
             )
             shutil.copy(content_refinment_agent_output_pdf_path, final_pdf_path)
+            if read_unresolved(citation_map_path):
+                print("ERROR: This PDF is an incomplete draft with unresolved citations. "
+                      f"Repair inputs using {literature_agent_output_dir}/unresolved_citations.json.")
             print(" >> Final PDF saved to:\n", final_pdf_path)
 
             succeed = True
