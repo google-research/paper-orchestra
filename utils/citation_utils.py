@@ -121,19 +121,20 @@ def citation_instructions(issues: list[dict]) -> str:
     )
 
 
+def escape_latex_text(value: str) -> str:
+    """Escape plain text, treating any existing LaTeX markup literally."""
+    escapes = {
+        "\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "%": r"\%", "&": r"\&",
+        "#": r"\#", "$": r"\$", "_": r"\_", "^": r"\textasciicircum{}", "~": r"\textasciitilde{}",
+    }
+    return "".join(escapes.get(char, char) for char in value)
+
+
 def mark_incomplete_draft(latex: str, issues: list[dict]) -> str:
     if not issues:
         return latex
     if r"\end{document}" not in latex or r"\begin{document}" not in latex:
         raise ConfigurationError("Cannot mark an incomplete draft without a LaTeX document.")
-    escapes = {
-        "\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "%": r"\%", "&": r"\&",
-        "#": r"\#", "$": r"\$", "_": r"\_", "^": r"\textasciicircum{}", "~": r"\textasciitilde{}",
-    }
-
-    def escape(value: str) -> str:
-        return "".join(escapes.get(char, char) for char in value)
-
     # This block is regenerated at every compilation, including after LLM refinements.
     latex = re.sub(r"% BEGIN UNRESOLVED CITATIONS\n.*?% END UNRESOLVED CITATIONS\n", "", latex, flags=re.DOTALL)
     latex = re.sub(r"\n?% BEGIN INCOMPLETE DRAFT\n.*?% END INCOMPLETE DRAFT\n", "", latex, flags=re.DOTALL)
@@ -150,8 +151,8 @@ def mark_incomplete_draft(latex: str, issues: list[dict]) -> str:
         body = banner + body
     latex = preamble + begin + body
     items = "\n".join(
-        r"\item \textbf{[citation needed: " + escape(issue["id"]) + "]} "
-        + escape(issue["hint"]) + " (" + escape(issue["section"]) + ")."
+        r"\item \textbf{[citation needed: " + escape_latex_text(issue["id"]) + "]} "
+        + escape_latex_text(issue["hint"]) + " (" + escape_latex_text(issue["section"]) + ")."
         for issue in issues
     )
     notice = (

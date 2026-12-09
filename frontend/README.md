@@ -16,6 +16,9 @@ This directory contains the Streamlit frontend for Paper Orchestra.
    ```
 4. Open the URL provided in the terminal (usually `http://localhost:8501` or similar) in your browser.
 
+Each launch atomically allocates a unique run directory under `../demo_logs/`,
+so sessions starting in the same second do not share inputs or outputs.
+
 Choose a writing provider and model in the sidebar, or use the project `.env`
 provider setting. Copilot and OpenAI require an explicit model and support the
 non-plotting workflow only. The CLI's provider precedence, search behavior,

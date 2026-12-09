@@ -33,7 +33,7 @@ from utils.scholar_utils import (
     search_openalex_papers, search_scholarly_papers,
 )
 from utils.llm_adapters import InvalidOutputError, ProviderError, TextInput
-from utils.citation_utils import citation_instructions, load_local_citations
+from utils.citation_utils import citation_instructions, escape_latex_text, load_local_citations
 from utils.literature_cache import LiteratureCache
 from utils.workflow_config import WorkflowConfig, generate_for_agent
 
@@ -885,30 +885,30 @@ class HybridLiteratureAgent:
             base_key = p.citation_key
             unique_key = base_key
             suffix = "a"
-            while unique_key in seen_keys:
+            while unique_key.casefold() in seen_keys:
                 unique_key = f"{base_key}{suffix}"
                 suffix = chr(ord(suffix) + 1)
             p.citation_key = unique_key
-            seen_keys.add(unique_key)
+            seen_keys.add(unique_key.casefold())
 
-            author_str = " and ".join(p.authors) if p.authors else "Unknown"
+            author_str = " and ".join(escape_latex_text(author) for author in p.authors) if p.authors else "Unknown"
             entry_type = (
                 "article" if p.journal else
                 "misc" if not p.venue and (self.workflow_config or p.abstract_source) else "inproceedings"
             )
 
-            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{p.title}}},\n"
+            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{escape_latex_text(p.title)}}},\n"
             if p.authors or not self.workflow_config:
                 entry += f"  author={{{author_str}}},\n"
             if p.journal:
-                entry += f"  journal={{{p.journal}}},\n"
+                entry += f"  journal={{{escape_latex_text(p.journal)}}},\n"
             elif p.venue:
-                entry += f"  booktitle={{{p.venue}}},\n"
+                entry += f"  booktitle={{{escape_latex_text(p.venue)}}},\n"
             entry += f"  year={{{p.year}}}"
             if p.volume:
-                entry += f",\n  volume={{{p.volume}}}"
+                entry += f",\n  volume={{{escape_latex_text(p.volume)}}}"
             if p.pages:
-                entry += f",\n  pages={{{p.pages}}}"
+                entry += f",\n  pages={{{escape_latex_text(p.pages)}}}"
             if p.url:
                 entry += f",\n  url={{{p.url}}}"
             entry += "\n}"
