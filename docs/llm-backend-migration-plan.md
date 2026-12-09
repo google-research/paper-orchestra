@@ -28,7 +28,7 @@ This plan does not include adapting prompts to a new research domain.
   related issues and dependencies as described in
   [Copilot instructions](../.github/copilot-instructions.md).
 
-## Current state
+## Baseline before migration
 
 - [LLM backend utilities](../utils/llm_backend_utils.py) provide a partial
   Gemini/OpenAI wrapper, choosing the provider by model-name substrings.
@@ -46,9 +46,10 @@ This plan does not include adapting prompts to a new research domain.
   model names but do not select a provider explicitly. The plotting and
   non-plotting pipeline entry points duplicate orchestration and must remain
   consistent.
-- Focused offline baseline tests and an initial explicit adapter API exist.
-  The adapters are not yet wired into the paper-writing pipeline. No linter is
-  currently configured.
+- The initial migration added focused offline baseline tests and an explicit
+  adapter API. The core workflow now uses that API for explicit provider
+  selections; optional plotting and standalone evaluators remain future work.
+  No linter is currently configured.
 
 ## Design
 

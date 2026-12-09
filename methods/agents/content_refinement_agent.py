@@ -18,7 +18,7 @@ import json
 import shutil
 from google.genai import types  # type: ignore
 
-from utils.pdf_utils import compile_latex, load_paper, pdf_to_grid_images
+from utils.pdf_utils import LatexCompilationError, compile_latex, load_paper, pdf_to_grid_images
 from utils.gemini_utils import (
     call_gemini_with_contents,
     parse_gemini_json_latex_response,
@@ -26,6 +26,9 @@ from utils.gemini_utils import (
 )
 
 from autoraters.agent_review import perform_review_agentreview
+from utils.llm_adapters import InvalidOutputError, MediaInput, ProviderError, TextInput
+from utils.workflow_config import WorkflowConfig, generate_for_agent
+from utils.workflow_media import render_pdf_pages
 
 from methods.prompts.content_refinement_agent import (
     content_refinement_agent_system_prompt,
@@ -41,12 +44,14 @@ class ContentRefinementAgent:
         model_name: str = "gemini-3.1-pro-preview",
         max_reflections: int = 3,
         work_dir: str = "./paper_workspace",
+        workflow_config: WorkflowConfig | None = None,
     ):
         """
         Agent responsible for refining a paper by dynamically generating reviews
         and addressing feedback in a loop.
         """
         self.model_name = model_name
+        self.workflow_config = workflow_config
         self.max_reflections = max_reflections
         self.system_prompt = content_refinement_agent_system_prompt
         self.work_dir = work_dir
@@ -73,11 +78,22 @@ class ContentRefinementAgent:
         self.initial_score = 0
         self.current_score = 0
 
+    def _compile_latex(self, output_path: str, tex_name: str) -> None:
+        if not self.workflow_config:
+            compile_latex(self.work_dir, output_path, tex_name)
+            return
+        try:
+            compile_latex(self.work_dir, output_path, tex_name, strict=True)
+        except LatexCompilationError as exc:
+            raise ProviderError(str(exc)) from None
+
     def _read_file(self, path: str) -> str:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 return f.read()
         except FileNotFoundError:
+            if self.workflow_config:
+                raise
             print(f" >> Warning: File not found at {path}")
             return ""
 
@@ -90,6 +106,7 @@ class ContentRefinementAgent:
             review = perform_review_agentreview(
                 text=paper_text,
                 model_name=self.model_name,
+                **({"workflow_config": self.workflow_config} if self.workflow_config else {}),
             )
 
             score = review.get("Overall", 0)
@@ -104,6 +121,8 @@ class ContentRefinementAgent:
 
             return review, float(score)
         except Exception as e:
+            if self.workflow_config:
+                raise
             print(f" >> [Reviewer] Error generating review: {e}")
             traceback.print_exc()
             return {"Error": str(e), "Overall": 0}, 0.0
@@ -162,19 +181,40 @@ Respond in JSON format with the following structure:
 ```
 """
             )
-            response_dict = call_gemini_with_images(
-                prompt=prompt,
-                images=image_paths,
-                model_name=self.model_name,
-            )
-
-            formatting_review = response_dict["parsed_response"]
+            if self.workflow_config:
+                inputs = (TextInput(prompt),) + tuple(
+                    MediaInput(open_image, "image/png")
+                    for open_image in (self._read_image(path) for path in image_paths)
+                )
+                formatting_review = generate_for_agent(
+                    self.workflow_config, "formatting", inputs, "json"
+                ).output
+                if (
+                    not isinstance(formatting_review, dict)
+                    or not isinstance(formatting_review.get("figure_and_tables"), dict)
+                    or not isinstance(formatting_review.get("other_issues"), list)
+                ):
+                    raise InvalidOutputError("The formatting review is incomplete or invalid.")
+            else:
+                response_dict = call_gemini_with_images(
+                    prompt=prompt,
+                    images=image_paths,
+                    model_name=self.model_name,
+                )
+                formatting_review = response_dict["parsed_response"]
 
             return formatting_review
         except Exception as e:
+            if self.workflow_config:
+                raise
             print(f" >> [VLM] Error generating formatting review: {e}")
             traceback.print_exc()
             return {"Error": str(e)}
+
+    @staticmethod
+    def _read_image(path: str) -> bytes:
+        with open(path, "rb") as image:
+            return image.read()
 
     def _extract_scores(self, review: dict) -> dict:
         """Extracts numerical scores from the review dictionary for comparison."""
@@ -225,10 +265,12 @@ Respond in JSON format with the following structure:
         ) as f:
             f.write(self.current_tex)
 
-        compile_latex(self.work_dir, initial_pdf_path, "initial_draft")
+        self._compile_latex(initial_pdf_path, "initial_draft")
         print(f" >> Initial PDF saved to {initial_pdf_path}")
 
         if not os.path.exists(initial_pdf_path):
+            if self.workflow_config:
+                raise ProviderError("Initial paper failed to compile.")
             print(" >> Error: Initial PDF failed to compile. Cannot review.")
             return f" >> Error: Initial PDF '{initial_pdf_path}' failed to compile. Cannot review."
 
@@ -290,22 +332,34 @@ INSTRUCTION:
 
             print(" >> calling Refinement Agent...")
             try:
-                response_dict = call_gemini_with_contents(
-                    contents=[
-                        types.Part.from_bytes(
-                            data=pdf_bytes, mime_type="application/pdf"
-                        ),
-                        types.Part.from_text(text=user_prompt_text),
-                    ],
-                    generation_configs={"system_instruction": self.system_prompt},
-                    model_name=self.model_name,
-                    result_parsing_func=parse_gemini_json_latex_response,
-                )
-
-                parsed = json.loads(response_dict["parsed_response"])
+                if self.workflow_config:
+                    if self.workflow_config.provider == "gemini":
+                        media = (MediaInput(pdf_bytes, "application/pdf"),)
+                    else:
+                        media = render_pdf_pages(valid_pdf_for_context)
+                    parsed = generate_for_agent(
+                        self.workflow_config, "refinement",
+                        media + (TextInput(user_prompt_text),), "json_latex",
+                        system_instruction=self.system_prompt,
+                    ).output
+                else:
+                    response_dict = call_gemini_with_contents(
+                        contents=[
+                            types.Part.from_bytes(
+                                data=pdf_bytes, mime_type="application/pdf"
+                            ),
+                            types.Part.from_text(text=user_prompt_text),
+                        ],
+                        generation_configs={"system_instruction": self.system_prompt},
+                        model_name=self.model_name,
+                        result_parsing_func=parse_gemini_json_latex_response,
+                    )
+                    parsed = json.loads(response_dict["parsed_response"])
 
                 new_tex = parsed["latex"]
                 if not new_tex:
+                    if self.workflow_config:
+                        raise InvalidOutputError("The refinement response contains no LaTeX.")
                     print(" >> Error: No LaTeX generated.")
                     break
 
@@ -317,9 +371,11 @@ INSTRUCTION:
                     f.write(new_tex)
 
                 print(" >> Compiling new draft...")
-                compile_latex(self.work_dir, cur_pdf_path, cur_filename)
+                self._compile_latex(cur_pdf_path, cur_filename)
 
                 if not os.path.exists(cur_pdf_path):
+                    if self.workflow_config:
+                        raise ProviderError("Refined paper failed to compile.")
                     print(" >> Compilation Failed. Retrying with previous version...")
                     continue
 
@@ -437,6 +493,8 @@ INSTRUCTION:
                         with open(worklog_save_path, "w", encoding="utf-8") as f:
                             json.dump(self.worklogs, f, indent=4)
             except Exception as e:
+                if self.workflow_config:
+                    raise
                 print(f" >> Error during refinement loop: {e}")
                 traceback.print_exc()
                 break
@@ -517,20 +575,24 @@ block.
 """
 
             try:
-                response_dict = call_gemini_with_contents(
-                    contents=[
-                        types.Part.from_text(text=prompt),
-                    ],
-                    model_name=self.model_name,
-                    result_parsing_func=lambda x: {"raw_response": x},
-                    check_parsed_response_not_none=False,
-                )
-
-                raw_response = response_dict["raw_response"]
-                if "```latex" in raw_response:
-                    new_tex = raw_response.split("```latex")[1].split("```")[0].strip()
+                if self.workflow_config:
+                    new_tex = generate_for_agent(
+                        self.workflow_config, "formatting", (TextInput(prompt),), "latex"
+                    ).output
                 else:
-                    new_tex = raw_response.strip()
+                    response_dict = call_gemini_with_contents(
+                        contents=[
+                            types.Part.from_text(text=prompt),
+                        ],
+                        model_name=self.model_name,
+                        result_parsing_func=lambda x: {"raw_response": x},
+                        check_parsed_response_not_none=False,
+                    )
+                    raw_response = response_dict["raw_response"]
+                    if "```latex" in raw_response:
+                        new_tex = raw_response.split("```latex")[1].split("```")[0].strip()
+                    else:
+                        new_tex = raw_response.strip()
 
                 candidate_tex_name = f"formatted_candidate_v{fmt_i+1}"
                 candidate_tex_path = os.path.join(
@@ -543,7 +605,7 @@ block.
                 with open(candidate_tex_path, "w", encoding="utf-8") as f:
                     f.write(new_tex)
 
-                compile_latex(self.work_dir, candidate_pdf_path, candidate_tex_name)
+                self._compile_latex(candidate_pdf_path, candidate_tex_name)
 
                 if os.path.exists(candidate_pdf_path):
                     print(f" >> Formatting iteration {fmt_i+1} compiled successfully.")
@@ -556,6 +618,8 @@ block.
                     }
                     self.format_worklogs[f"v{fmt_i+1}"] = log_entry
                 else:
+                    if self.workflow_config:
+                        raise ProviderError("Formatted paper failed to compile.")
                     print(
                         f" >> Formatting iteration {fmt_i+1} failed to compile. Skipping."
                     )
@@ -572,6 +636,8 @@ block.
                     json.dump(self.format_worklogs, f, indent=4)
 
             except Exception as e:
+                if self.workflow_config:
+                    raise
                 print(f" >> Error during formatting iteration: {e}")
                 traceback.print_exc()
 
@@ -585,7 +651,7 @@ block.
         if os.path.exists(final_valid_pdf_path):
             shutil.copy(final_valid_pdf_path, final_pdf_output_path)
         else:
-            compile_latex(self.work_dir, final_pdf_output_path, "final_refined_paper")
+            self._compile_latex(final_pdf_output_path, "final_refined_paper")
 
         print(
             f" >> Process Complete. Final Score: {self.current_score}, Final PDF at: {final_pdf_output_path}"

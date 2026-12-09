@@ -1,11 +1,11 @@
 # LLM baseline and proposed backend contract
 
-This document records the baseline behavior and the target
-[backend migration](./llm-backend-migration-plan.md). An initial explicit
-adapter API is available in `utils/llm_adapters.py`; the pipeline has not yet
-migrated to it and the full contract remains a target.
+This document records the legacy baseline and the
+[backend migration](./llm-backend-migration-plan.md). The explicit adapter API
+is wired into the core workflow when a provider or search backend is selected.
+Plotting utilities and standalone evaluators remain outside that migration.
 
-## Current provider call inventory
+## Legacy provider call inventory
 
 | Caller | Current request and response |
 | --- | --- |
@@ -57,7 +57,7 @@ The following defines observable requirements, not a prescribed class layout:
    requested mode. Include provider, requested model/routing mode, and actual
    models or usage metadata only when the provider exposes them. Do not require
    a provider to invent unavailable metadata.
-3. **Selection:** a planned `LLM_PROVIDER` setting in the project-root `.env`
+3. **Selection:** `LLM_PROVIDER` in the project-root `.env`
    sets the writing provider; an existing process environment value overrides
    `.env`, and an explicit `--llm_provider` CLI option overrides both for that
    run. Reject invalid explicit values without falling back. When no provider
@@ -92,9 +92,9 @@ equivalent to preserving visual information.
 
 ## Future contract tests
 
-The initial adapter tests cover explicit provider selection, requests,
-parsing, unsupported media, retries, authentication, and Copilot session
-cleanup. Later migration work must additionally test:
+The offline suite covers explicit provider selection, core workflow artifacts,
+search, media, parsing, retries, authentication, and Copilot session cleanup.
+The following remain relevant to ongoing and future migration verification:
 
 - Provider selection independent of model name, model precedence, legacy
   defaults, Copilot Fusion tiers, and unknown or unavailable models.
@@ -119,8 +119,8 @@ cleanup. Later migration work must additionally test:
 model and ordered `TextInput`/`MediaInput` parts. `generate` is the synchronous
 entry point; use `await generate_async` in an existing event loop. Both return
 raw text, parsed output, the requested provider/model, and actual model or token
-metadata only when returned by the provider. The API does not choose stage
-models or replace the legacy wrapper yet.
+metadata only when returned by the provider. Workflow configuration chooses
+stage models separately; legacy calls still use their existing paths.
 
 ```python
 from utils.llm_adapters import LLMRequest, TextInput, generate
@@ -137,9 +137,19 @@ print(result.output)
 Gemini accepts ordered text, image bytes, and PDF bytes. OpenAI accepts ordered
 text and image bytes; native PDF input is rejected rather than silently
 extracting text. The existing legacy OpenAI PDF wrapper still extracts text.
-Copilot currently accepts text only. Search, image generation, and Copilot media
-are not implemented by this adapter and must not be inferred from a model name
-or from Fusion. Existing Gemini search and plotting code remain unchanged.
+Copilot accepts text and raster image attachments, but not native PDF. The
+core workflow renders PDF pages to images for Copilot and OpenAI: visual
+layout is preserved, while native PDF structure and text semantics are lost.
+Image support is checked against advertised model capabilities where available;
+unknown support must still be verified at execution. The adapter does not
+provide search or image generation. Semantic Scholar discovery is separate from
+writing. Broad search results are screened by the configured writing model,
+and only IDs returned by the search service can be selected. Relevance still
+requires human review. Rate-limit retries are bounded, and configured LaTeX
+compilation checks command failures without printing document-bearing compiler
+output. Gemini Google Search remains available explicitly. Copilot and OpenAI
+plotting are rejected. See the [README](../README.md#selecting-a-writing-provider)
+for configuration, privacy, and live-verification limits.
 
 Output modes are `text`, `json`, `latex`, and `json_latex`. JSON must parse
 and cannot contain non-finite numbers;

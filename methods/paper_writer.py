@@ -28,6 +28,7 @@ from methods.agents.content_refinement_agent import ContentRefinementAgent
 from utils.common_utils import (
     create_log_folder,
 )
+from utils.workflow_config import WorkflowConfig, has_figure_files, validate_workflow
 
 
 def write_single_paper(
@@ -38,7 +39,13 @@ def write_single_paper(
     writer_model_name: str = "gemini-3.1-pro-preview",
     reflection_model_name: str = "gemini-3.1-pro-preview",
     research_cutoff: str = "2024-11",
+    workflow_config: WorkflowConfig | None = None,
 ):
+    agent_options = {"workflow_config": workflow_config} if workflow_config else {}
+    if workflow_config:
+        validate_workflow(
+            workflow_config, requires_section_images=has_figure_files(osp.join(base_dir, "raw_materials"))
+        )
     latex_writeup_dir = osp.join(base_dir, "latex_writeup")
     pdf_file = osp.join(base_dir, "final_paper.pdf")
 
@@ -91,7 +98,8 @@ def write_single_paper(
             ###############################################################################################
             # Step 1: Call outline agent
             outline_agent = OutlineAgent(
-                model_name=writer_model_name, cutoff_date=research_cutoff
+                model_name=workflow_config.model_for("outline") if workflow_config else writer_model_name,
+                cutoff_date=research_cutoff, **agent_options,
             )
             outline_file_path = osp.join(base_dir, "outline.json")
             outline_agent.run(
@@ -111,8 +119,9 @@ def write_single_paper(
                 latex_template_path=latex_template_path,
                 conference_guidelines_path=guidelines_path,
                 output_dir=literature_agent_output_dir,
-                model_name=writer_model_name,
+                model_name=workflow_config.model_for("literature") if workflow_config else writer_model_name,
                 max_workers=3,
+                **agent_options,
             )
             literature_agent.run(
                 outline_path=outline_file_path,
@@ -144,7 +153,8 @@ def write_single_paper(
                 citation_map_path=citation_map_path,
                 figures_info_path=osp.join(figures_dir, "info.json"),
                 guidelines_path=guidelines_path,
-                model_name=writer_model_name,
+                model_name=workflow_config.model_for("section") if workflow_config else writer_model_name,
+                **agent_options,
             )
             raw_draft_tex_path = osp.join(latex_writeup_dir, "raw_draft_paper.tex")
             section_writing_agent.run(output_path=raw_draft_tex_path)
@@ -168,9 +178,10 @@ def write_single_paper(
                 experimental_log_path=experimental_log_file_path,
                 citation_map_path=citation_map_path,
                 guidelines_path=guidelines_path,
-                model_name=reflection_model_name,
+                model_name=workflow_config.model_for("refinement") if workflow_config else reflection_model_name,
                 max_reflections=3,
                 work_dir=content_refinement_workdir,
+                **agent_options,
             )
             content_refinment_agent_output_pdf_path = content_refinement_agent.run(
                 texfile_path=raw_draft_tex_path
@@ -190,6 +201,8 @@ def write_single_paper(
             return True
 
         except Exception:
+            if workflow_config:
+                raise
             print(f"[Try {cur_try+1}/{max_n_tries}] EXCEPTION in perform_writeup:")
             print(traceback.format_exc())
             cur_try += 1

@@ -19,16 +19,69 @@ import time
 from typing import List, Dict, Union, Optional
 from thefuzz import fuzz  # type: ignore
 import datetime
+from email.utils import parsedate_to_datetime
 
 from dotenv import load_dotenv  # type: ignore
+from utils.llm_adapters import BackendError
 
 cur_dir = os.path.dirname(os.path.realpath(__file__))
 load_dotenv(os.path.join(cur_dir, "../.env"))
 S2_API_KEY = os.environ.get("SEMANTIC_SCHOLAR_API_KEY")
-print(f"Using S2 API Key: {S2_API_KEY}")
 
 
 # --- SEMANTIC SCHOLAR UTILS ---
+
+class ScholarlySearchError(BackendError):
+    """A scholarly search could not be completed."""
+
+
+def search_scholarly_papers(query: str, limit: int = 10) -> list[dict]:
+    if not query.strip() or not 1 <= limit <= 100:
+        raise ScholarlySearchError("A nonempty search and a valid result limit are required.")
+    headers = {"X-API-KEY": S2_API_KEY} if S2_API_KEY else {}
+    for attempt in range(4):
+        try:
+            response = requests.get(
+                "https://api.semanticscholar.org/graph/v1/paper/search",
+                headers=headers,
+                params={
+                    "query": query,
+                    "limit": limit,
+                    "fields": "paperId,url,title,authors,venue,year,abstract,citationCount,journal,publicationDate",
+                },
+                timeout=10,
+            )
+        except requests.RequestException:
+            raise ScholarlySearchError("Semantic Scholar discovery request failed.") from None
+        if response.status_code != 429 or attempt == 3:
+            break
+        retry_after = response.headers.get("Retry-After")
+        delay = 2 ** attempt
+        if isinstance(retry_after, str):
+            try:
+                delay = int(retry_after)
+            except ValueError:
+                try:
+                    retry_time = parsedate_to_datetime(retry_after)
+                    delay = max(0, (retry_time - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        if delay < 0 or delay > 30:
+            raise ScholarlySearchError("Semantic Scholar rate limit requires a retry later (HTTP 429).")
+        time.sleep(delay)
+    if response.status_code != 200:
+        raise ScholarlySearchError(
+            f"Semantic Scholar discovery failed (HTTP {response.status_code})."
+        )
+    try:
+        data = response.json()
+    except ValueError:
+        raise ScholarlySearchError("Semantic Scholar returned invalid JSON.") from None
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        raise ScholarlySearchError("Semantic Scholar returned an invalid result.")
+    if any(not isinstance(item, dict) for item in data["data"]):
+        raise ScholarlySearchError("Semantic Scholar returned an invalid paper record.")
+    return data["data"]
 
 
 def s2_title_search(

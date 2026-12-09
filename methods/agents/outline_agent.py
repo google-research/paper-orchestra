@@ -18,14 +18,18 @@ import json
 from google.genai import types  # type: ignore
 
 from methods.prompts.outline_agent import outline_agent_system_prompt
+from utils.llm_adapters import TextInput
+from utils.workflow_config import WorkflowConfig, generate_for_agent
 
 
 class OutlineAgent:
     def __init__(
-        self, model_name: str = "gemini-3.1-pro-preview", cutoff_date: str = "2024-10"
+        self, model_name: str = "gemini-3.1-pro-preview", cutoff_date: str = "2024-10",
+        workflow_config: WorkflowConfig | None = None,
     ):
         self.model_name = model_name
         self.cutoff_date = cutoff_date
+        self.workflow_config = workflow_config
 
     def run(
         self,
@@ -35,24 +39,24 @@ class OutlineAgent:
         conference_guidelines_file: str,
         output_filepath: str = None,
     ):
-        contents = [
-            types.Part.from_text(
-                text=outline_agent_system_prompt.format(cutoff_date=self.cutoff_date)
-            ),
-            types.Part.from_text(text="'idea.md':\n" + load_md_file(idea_file)),
-            types.Part.from_text(
-                text="'experimental_log.md':\n" + load_md_file(experimental_log_file)
-            ),
-            types.Part.from_text(
-                text="'template.tex':\n" + load_md_file(latex_template_file)
-            ),
-            types.Part.from_text(text=load_md_file(conference_guidelines_file)),
+        parts = [
+            outline_agent_system_prompt.format(cutoff_date=self.cutoff_date),
+            "'idea.md':\n" + load_md_file(idea_file),
+            "'experimental_log.md':\n" + load_md_file(experimental_log_file),
+            "'template.tex':\n" + load_md_file(latex_template_file),
+            load_md_file(conference_guidelines_file),
         ]
-        response_dict = call_gemini_with_contents(
-            contents=contents,
-            model_name=self.model_name,
-        )
-        json_result = response_dict["parsed_response"]
+        if self.workflow_config:
+            json_result = generate_for_agent(
+                self.workflow_config, "outline",
+                tuple(TextInput(part) for part in parts), "json",
+            ).output
+        else:
+            response_dict = call_gemini_with_contents(
+                contents=[types.Part.from_text(text=part) for part in parts],
+                model_name=self.model_name,
+            )
+            json_result = response_dict["parsed_response"]
         if output_filepath is not None:
             with open(output_filepath, "w") as f:
                 json.dump(json_result, f, indent=4)

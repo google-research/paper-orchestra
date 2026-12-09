@@ -75,6 +75,13 @@ python paper_writing_cli.py \
 *   `--use_plotting`: Enable the plotting agent workflow to generate figures from code (Default: `False`).
 *   `--writer_model_name`: LLM for writer and literature agents.
 *   `--reflection_model_name`: LLM for reflection agents.
+*   `--llm_provider`: Explicit writing provider (`gemini`, `openai`, or `copilot`).
+*   `--llm_model`: Default model for the selected provider.
+*   `--llm_agent_model AGENT=MODEL`: Override `outline`, `literature`, `section`,
+    `review`, `refinement`, or `formatting`; repeat for multiple agents.
+*   `--llm_fusion_tier`: Optional Copilot Fusion tier (`standard`, `high`, or `max`).
+*   `--literature_search`: Select `semantic_scholar` or `gemini_google`
+    independently of the writing provider.
 
 ### Interactive Demo
 
@@ -91,12 +98,49 @@ python -m unittest discover -s tests -v
 The tests mock provider and search calls; they do not require API credentials.
 See the [LLM baseline and proposed contract](docs/llm-backend-contract.md).
 
-### Copilot adapter preview
+### Selecting a writing provider
 
-The explicit adapter API is available for testing, but it is **not yet wired
-into the paper-writing CLI or frontend**. The pipeline still uses its existing
-Gemini/OpenAI paths. Copilot search, image/PDF input, and plotting are not yet
-supported by the adapter.
+Set `LLM_PROVIDER=copilot`, `gemini`, or `openai` in the project-root `.env`
+to select a provider. The process environment overrides `.env`, and
+`--llm_provider` overrides both for a run. With no provider selected, the
+legacy model-name routing and defaults remain in effect. Invalid values fail.
+Models resolve in this order: agent override, writer/reflection stage override
+(`--writer_model_name` / `--reflection_model_name`), `--llm_model`, then the
+provider default. Gemini has a default; Copilot and OpenAI require explicit
+models. Fusion is an explicit Copilot model choice, not a provider default.
+
+For example, after configuring Copilot below:
+
+```bash
+python paper_writing_cli.py \
+  --raw_materials_dir /path/to/materials \
+  --latex_template_dir templates/cvpr2025 \
+  --output_dir ./paper_output_copilot \
+  --llm_provider copilot --llm_model fusion --use_plotting false
+```
+
+Copilot and OpenAI default to Semantic Scholar discovery; Gemini and legacy
+runs default to Gemini Google Search. Selecting `gemini_google` explicitly
+requires Gemini access even when another provider writes the paper. Semantic
+Scholar receives search queries derived from the research materials; its API
+key is optional but subject to its service limits. Records without a verifiable
+date before the cutoff are excluded. The selected writing model screens broad
+results for relevance and selects targeted citations from returned records; its
+judgment is not a guarantee of relevance, so review citations manually.
+Rate-limited requests are retried with bounded delays; unsuccessful discovery
+fails visibly.
+
+The configured non-plotting workflow sends figures as images. For Copilot and
+OpenAI, PDF pages are rendered into PNG images for refinement: their visual
+layout is retained but native PDF structure and text semantics are not.
+Gemini's configured path uses native PDF input. Model image support may be
+unknown until a request is made. Local `pdflatex` and `bibtex` are required
+for PDF compilation. Configured workflows fail on compiler errors without
+printing compiler output, which can contain research text. Copilot and OpenAI
+plotting are not supported; existing Gemini plotting remains available. The
+frontend offers provider and model selection and launches the same CLI.
+
+### Copilot setup and verification
 
 The pinned Microsoft Copilot SDK requires Python 3.11 or newer. After installing
 dependencies, prepare its runtime and authenticate with GitHub Copilot:
@@ -122,11 +166,17 @@ COPILOT_LIVE_TEST=1 COPILOT_TEST_MODEL=fusion \
 Optionally set `COPILOT_TEST_FUSION_TIER=standard`, `high`, or `max` when
 using `fusion`. The smoke test sends a fixed, non-research prompt to Copilot
 and may incur usage or charges. Other offline tests do not contact providers.
+Fusion text and a synthetic image have been checked with one account; other
+models and tiers have not been verified. The full Copilot paper workflow has
+only been tested with mocked providers and search, not with live sample
+materials. Fusion routing can vary between runs, affecting reproducibility,
+latency, and usage or cost; actual model attribution is logged only when exposed.
 The adapter disables tools, custom instructions, skills, hooks, and memory for
 its Copilot sessions, and does not approve permission requests. The Copilot
 runtime may still persist session data locally. Requests and research material
 sent through an adapter are transmitted to the selected provider; inspect the
-provider's data handling policies before sending sensitive material.
+provider's data handling policies before sending sensitive material. Literature
+queries are also transmitted to the selected search service.
 
 ## Project Structure
 

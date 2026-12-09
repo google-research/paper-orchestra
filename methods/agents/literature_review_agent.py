@@ -26,7 +26,9 @@ from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
 from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
-from utils.scholar_utils import s2_title_search
+from utils.scholar_utils import s2_title_search, search_scholarly_papers
+from utils.llm_adapters import InvalidOutputError, ProviderError, TextInput
+from utils.workflow_config import WorkflowConfig, generate_for_agent
 
 
 class CandidatePaper(BaseModel):
@@ -54,6 +56,7 @@ class PaperData(BaseModel):
     volume: Optional[str] = None
     pages: Optional[str] = None
     publication_date: Optional[str] = None
+    url: Optional[str] = None
 
 
 class WriterOutput(BaseModel):
@@ -71,12 +74,14 @@ class HybridLiteratureAgent:
         output_dir: str,
         model_name: str = "gemini-3.1-pro-preview",
         max_workers: int = 5,
+        workflow_config: WorkflowConfig | None = None,
     ):
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
 
         self.model_name = model_name
         self.max_workers = max_workers
+        self.workflow_config = workflow_config
         self.context_paths = {
             "idea.md": idea_path,
             "experimental_log.md": experimental_log_path,
@@ -88,6 +93,7 @@ class HybridLiteratureAgent:
 
         self.registry_lock = threading.Lock()
         self.print_lock = threading.Lock()
+        self.paper_sections: Dict[str, set[str]] = {}
 
     def _safe_print(self, message: str):
         """Thread-safe printing to prevent garbled output."""
@@ -111,6 +117,7 @@ class HybridLiteratureAgent:
 
         outline_output_path = f"{self.output_dir}/outline_v1.json"
         unique_papers_registry: Dict[str, PaperData] = {}
+        self.paper_sections = {}
         processed_tasks = set()
 
         # --- PHASE 1: DISCOVERY & RETRIEVAL ---
@@ -124,6 +131,8 @@ class HybridLiteratureAgent:
         self._execute_tasks_in_parallel(
             search_tasks, outline, unique_papers_registry, processed_tasks, cutoff_date
         )
+        if self.workflow_config and not unique_papers_registry:
+            raise ProviderError("Literature discovery produced no verifiable papers before the cutoff.")
 
         self._safe_print(
             f"\n✨ Final Count: {len(unique_papers_registry)} unique enriched papers retrieved."
@@ -170,6 +179,101 @@ class HybridLiteratureAgent:
             processed_tasks_set.add(task_id)
 
         if not active_tasks:
+            if self.workflow_config:
+                raise ProviderError("The outline contains no literature search tasks.")
+            return
+
+        if self.workflow_config and self.workflow_config.search_provider == "semantic_scholar":
+            self._safe_print("   🔎 Discovering papers with Semantic Scholar...")
+            for task in active_tasks:
+                records = search_scholarly_papers(
+                    task["focus"], limit=10 if task["search_type"] == "targeted" else 15
+                )
+                records = [
+                    record for record in records
+                    if self._is_verified_before_cutoff(record, cutoff_date)
+                ]
+                if not records:
+                    if task["search_type"] == "targeted":
+                        raise ProviderError("A required targeted citation could not be found before the cutoff.")
+                    self._safe_print(f"      No results for {task['search_type']} search.")
+                if records and task["search_type"] == "targeted":
+                    candidates = [
+                        {"paper_id": record.get("paperId"), "title": record.get("title"),
+                         "year": record.get("year"), "abstract": record.get("abstract")}
+                        for record in records if record.get("paperId")
+                    ]
+                    if not candidates:
+                        raise InvalidOutputError("Targeted search returned no verifiable paper IDs.")
+                    selection = generate_for_agent(
+                        self.workflow_config, "literature",
+                        (TextInput(
+                            "Choose the one exact paper matching the citation hint from the "
+                            "provided search results. If no result matches, choose null. "
+                            "Return JSON with one field, paper_id, containing the chosen ID or null.\n"
+                            + json.dumps({"hint": task["focus"], "context": task["context"],
+                                          "candidates": candidates})
+                        ),), "json",
+                    ).output
+                    if not isinstance(selection, dict) or "paper_id" not in selection:
+                        raise InvalidOutputError("Targeted citation selection returned invalid JSON.")
+                    selected_id = selection["paper_id"]
+                    if selected_id is None:
+                        raise ProviderError("A required targeted citation could not be matched.")
+                    else:
+                        records = [record for record in records if record.get("paperId") == selected_id]
+                        if len(records) != 1:
+                            raise InvalidOutputError("Targeted citation selection returned an unknown paper ID.")
+                elif records:
+                    candidates = [
+                        {"paper_id": record.get("paperId"), "title": record.get("title"),
+                         "year": record.get("year"), "abstract": record.get("abstract")}
+                        for record in records if isinstance(record.get("paperId"), str) and record.get("paperId")
+                    ]
+                    if len(candidates) < len(records):
+                        self._safe_print("      Skipping search records without verifiable paper IDs.")
+                    if not candidates or len({candidate["paper_id"] for candidate in candidates}) != len(candidates):
+                        raise InvalidOutputError("Broad search returned missing or duplicate verifiable paper IDs.")
+                    selection = generate_for_agent(
+                        self.workflow_config, "literature",
+                        (TextInput(
+                            "Select only papers directly relevant to the research search task and its "
+                            "context. Exclude tangential results; select none if none are relevant. "
+                            "Return JSON with one field, paper_ids, containing an array of selected "
+                            "IDs from the provided candidates.\n"
+                            + json.dumps({"query": task["focus"], "context": task["context"],
+                                          "candidates": candidates})
+                        ),), "json",
+                    ).output
+                    selected_ids = selection.get("paper_ids") if isinstance(selection, dict) else None
+                    available_ids = {candidate["paper_id"] for candidate in candidates}
+                    if (
+                        not isinstance(selected_ids, list)
+                        or any(not isinstance(paper_id, str) or paper_id not in available_ids
+                               for paper_id in selected_ids)
+                        or len(set(selected_ids)) != len(selected_ids)
+                    ):
+                        raise InvalidOutputError("Broad search returned invalid selected paper IDs.")
+                    records = [record for record in records if record.get("paperId") in selected_ids]
+                    if not records:
+                        self._safe_print("      No relevant results selected for exploration search.")
+                for record in records:
+                    if not record.get("title") or not record.get("year"):
+                        self._safe_print("      Skipping a record without a title or year.")
+                        continue
+                    candidate = {
+                        "title": record["title"], "year": record["year"],
+                        "reason": "Retrieved from Semantic Scholar.",
+                    }
+                    self._enrich_and_register_paper(
+                        candidate, task, registry, cutoff_date, s2_data=record
+                    )
+                if task["search_type"] == "targeted":
+                    title = records[0].get("title")
+                    if not isinstance(title, str) or task["section"] not in self.paper_sections.get(
+                        self._normalize_title(title), set()
+                    ):
+                        raise ProviderError("A required targeted citation could not be enriched.")
             return
 
         self._safe_print(f"   🔎 Phase 1a: Google Candidates Discovery (MaxPool=10)...")
@@ -192,6 +296,8 @@ class HybridLiteratureAgent:
                                 {"cand": cand_item, "task": task}
                             )
                 except Exception as exc:
+                    if self.workflow_config:
+                        raise
                     self._safe_print(
                         f"      ❌ Google Search failed for '{task['focus'][:20]}...': {exc}"
                     )
@@ -270,11 +376,15 @@ class HybridLiteratureAgent:
     ) -> Dict:
         # Group keys by section name
         section_to_keys = {}
-        for p in registry.values():
-            sec = p.found_in_section
-            if sec not in section_to_keys:
-                section_to_keys[sec] = []
-            section_to_keys[sec].append(p.citation_key)
+        for normalized_title, p in registry.items():
+            sections = (
+                self.paper_sections.get(normalized_title, {p.found_in_section})
+                if self.workflow_config else {p.found_in_section}
+            )
+            for sec in sections:
+                if sec not in section_to_keys:
+                    section_to_keys[sec] = []
+                section_to_keys[sec].append(p.citation_key)
 
         plan = outline.get("intro_related_work_plan", {})
 
@@ -303,7 +413,9 @@ class HybridLiteratureAgent:
         return outline
 
     def _process_search_task_google(self, task, outline, cutoff_date) -> list:
-        if task.get("search_type") == "targeted":
+        if self.workflow_config:
+            self._safe_print(f"   🔎 {task.get('search_type', 'exploration')} literature search")
+        elif task.get("search_type") == "targeted":
             self._safe_print(
                 f"   🎯 Targeted Search [{task['section']}]: '{task['focus']}'"
             )
@@ -319,11 +431,15 @@ class HybridLiteratureAgent:
                 if candidates:
                     return candidates
                 retry_count += 1
-            except Exception as e:
+            except Exception:
                 retry_count += 1
+                if self.workflow_config and retry_count == 3:
+                    raise ProviderError("Google literature discovery failed after retries.") from None
+        if self.workflow_config:
+            raise ProviderError("Google literature discovery returned no candidates after retries.")
         return []
 
-    def _enrich_and_register_paper(self, cand, task, registry, cutoff_date):
+    def _enrich_and_register_paper(self, cand, task, registry, cutoff_date, s2_data=None):
         cand_title = getattr(cand, "title", None) or cand.get("title")
         cand_year = getattr(cand, "year", None) or cand.get("year")
         cand_reason = getattr(cand, "reason", None) or cand.get("reason", "")
@@ -332,16 +448,40 @@ class HybridLiteratureAgent:
 
         with self.registry_lock:
             if norm_title in registry:
+                if self.workflow_config:
+                    self.paper_sections.setdefault(norm_title, set()).add(task["section"])
                 return
 
         try:
-            s2_data = s2_title_search(cand_title, cand_year, cutoff_date)
+            if s2_data is None:
+                if self.workflow_config:
+                    from thefuzz import fuzz
+                    records = search_scholarly_papers(cand_title, limit=3)
+                    matches = [
+                        record for record in records
+                        if record.get("title") and
+                        fuzz.ratio(cand_title.lower(), record["title"].lower()) > 70
+                    ]
+                    s2_data = max(
+                        matches,
+                        key=lambda record: fuzz.ratio(cand_title.lower(), record["title"].lower()),
+                        default=None,
+                    )
+                else:
+                    s2_data = s2_title_search(cand_title, cand_year, cutoff_date)
 
+            if not s2_data and self.workflow_config:
+                raise ProviderError("A discovered paper could not be enriched by Semantic Scholar.")
             if s2_data:
-                if not self._is_paper_allowed(s2_data, cutoff_date):
+                if self.workflow_config:
+                    if not self._is_verified_before_cutoff(s2_data, cutoff_date):
+                        return
+                elif not self._is_paper_allowed(s2_data, cutoff_date):
                     return
 
                 if not s2_data.get("abstract", ""):
+                    if self.workflow_config:
+                        self._safe_print("      Skipping a record without an abstract.")
                     return
 
                 authors_list = [a["name"] for a in s2_data.get("authors", [])]
@@ -359,7 +499,7 @@ class HybridLiteratureAgent:
                     ),
                     title=s2_data["title"],
                     authors=authors_list,
-                    venue=s2_data.get("venue") or "arXiv",
+                    venue=s2_data.get("venue") or ("" if self.workflow_config else "arXiv"),
                     year=s2_data.get("year") or cand_year,
                     abstract=abstract_text,
                     citation_count=s2_data.get("citationCount") or 0,
@@ -369,6 +509,7 @@ class HybridLiteratureAgent:
                     volume=j_info.get("volume"),
                     pages=j_info.get("pages"),
                     publication_date=s2_data.get("publicationDate"),
+                    url=s2_data.get("url"),
                 )
 
                 final_norm_title = self._normalize_title(full_obj.title)
@@ -376,11 +517,30 @@ class HybridLiteratureAgent:
                 with self.registry_lock:
                     if final_norm_title not in registry:
                         registry[final_norm_title] = full_obj
-                        self._safe_print(
-                            f"      -> 📚 Added enriched paper: {full_obj.title}"
-                        )
-        except Exception as e:
+                        if self.workflow_config:
+                            self._safe_print("      -> 📚 Added an enriched paper.")
+                        else:
+                            self._safe_print(
+                                f"      -> 📚 Added enriched paper: {full_obj.title}"
+                            )
+                    if self.workflow_config:
+                        self.paper_sections.setdefault(final_norm_title, set()).add(task["section"])
+        except Exception:
+            if self.workflow_config:
+                raise
             pass
+
+    @staticmethod
+    def _is_verified_before_cutoff(paper: Dict, cutoff_date: str) -> bool:
+        cutoff = datetime.datetime.strptime(cutoff_date, "%Y-%m").date()
+        publication_date = paper.get("publicationDate")
+        if publication_date:
+            try:
+                return datetime.date.fromisoformat(publication_date) < cutoff
+            except (TypeError, ValueError):
+                raise InvalidOutputError("Semantic Scholar returned an invalid publication date.") from None
+        year = paper.get("year")
+        return isinstance(year, int) and not isinstance(year, bool) and year < cutoff.year
 
     def _is_paper_allowed(self, s2_data: Dict, cutoff_date_str: str) -> bool:
         if not cutoff_date_str:
@@ -476,7 +636,9 @@ class HybridLiteratureAgent:
 
     def _synthesize_content(self, outline, papers: List[PaperData], cutoff_date: str):
         paper_keys = [p.citation_key for p in papers]
-        papers_payload = [p.model_dump() for p in papers]
+        papers_payload = [
+            p.model_dump(exclude={"url"} if not self.workflow_config else None) for p in papers
+        ]
 
         context_payload = {
             "template.tex": self.context_files.get("template.tex", ""),
@@ -496,6 +658,12 @@ class HybridLiteratureAgent:
         )
 
         user_prompt = "Generate the LaTeX for Introduction and Related Work sections."
+        if self.workflow_config:
+            return generate_for_agent(
+                self.workflow_config, "literature",
+                (TextInput(user_prompt), TextInput(json.dumps(context_payload))),
+                "latex", system_instruction=writer_system_prompt,
+            ).output
         response_dict = call_gemini_with_contents(
             model_name=self.model_name,
             contents=[user_prompt, json.dumps(context_payload)],
@@ -551,18 +719,25 @@ class HybridLiteratureAgent:
             seen_keys.add(unique_key)
 
             author_str = " and ".join(p.authors) if p.authors else "Unknown"
-            entry_type = "article" if p.journal else "inproceedings"
+            entry_type = (
+                "article" if p.journal else
+                "misc" if self.workflow_config and not p.venue else "inproceedings"
+            )
 
-            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{p.title}}},\n  author={{{author_str}}},\n"
+            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{p.title}}},\n"
+            if p.authors or not self.workflow_config:
+                entry += f"  author={{{author_str}}},\n"
             if p.journal:
                 entry += f"  journal={{{p.journal}}},\n"
-            else:
+            elif p.venue:
                 entry += f"  booktitle={{{p.venue}}},\n"
             entry += f"  year={{{p.year}}}"
             if p.volume:
                 entry += f",\n  volume={{{p.volume}}}"
             if p.pages:
                 entry += f",\n  pages={{{p.pages}}}"
+            if p.url:
+                entry += f",\n  url={{{p.url}}}"
             entry += "\n}"
             entries.append(entry)
         return "\n\n".join(entries)
@@ -576,6 +751,7 @@ class HybridLiteratureAgent:
                 "venue": p.venue,
                 "year": p.year,
                 "abstract": p.abstract.strip(),
+                **({"url": p.url} if p.url else {}),
             }
             for p in papers
             if p.abstract
