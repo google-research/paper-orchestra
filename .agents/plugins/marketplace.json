@@ -1,0 +1,20 @@
+{
+  "name": "paper-orchestra",
+  "interface": {
+    "displayName": "PaperOrchestra"
+  },
+  "plugins": [
+    {
+      "name": "paper-orchestra",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
