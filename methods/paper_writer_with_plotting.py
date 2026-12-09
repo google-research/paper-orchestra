@@ -151,6 +151,7 @@ def write_single_paper(
                     model_name=plotting_model_name,
                     image_model_name=image_model_name,
                     max_critic_rounds=plotting_max_critic_rounds,
+                    **agent_options,
                 )
                 res = plotting_agent.run(
                     outline_json_path=outline_file_path,

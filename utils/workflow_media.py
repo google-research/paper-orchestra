@@ -30,3 +30,9 @@ def render_pdf_pages(path: str | Path) -> tuple[MediaInput, ...]:
     if not pages:
         raise UnsupportedCapabilityError("Cannot render a PDF without pages.")
     return pages
+
+
+def pdf_inputs(path: str | Path, provider: str | None) -> tuple[MediaInput, ...]:
+    if provider == "gemini":
+        return (MediaInput(Path(path).read_bytes(), "application/pdf"),)
+    return render_pdf_pages(path)

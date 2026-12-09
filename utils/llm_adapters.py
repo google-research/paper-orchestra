@@ -490,3 +490,75 @@ def generate(request: LLMRequest) -> LLMResponse:
     except RuntimeError:
         return asyncio.run(generate_async(request))
     raise ConfigurationError("Use generate_async inside a running event loop.")
+
+
+def generate_image(request: LLMRequest, *, aspect_ratio: str = "16:9") -> bytes:
+    """Generate an image using a provider with explicit image-generation support."""
+    _validate(request)
+    if request.provider != "gemini":
+        raise UnsupportedCapabilityError(
+            "Image generation is currently supported only by Gemini."
+        )
+    if len(request.inputs) != 1 or not isinstance(request.inputs[0], TextInput):
+        raise UnsupportedCapabilityError("Image generation requires one text input.")
+    if request.output_mode != "text" or request.fusion_tier is not None:
+        raise ConfigurationError("Invalid image-generation request.")
+    if any(key in request.generation_options for key in (
+        "system_instruction", "systemInstruction", "http_options", "httpOptions",
+        "tools", "tool_config", "toolConfig", "response_modalities", "responseModalities",
+        "image_config", "imageConfig",
+    )):
+        raise ConfigurationError("Unsupported image-generation options.")
+    from utils.gemini_utils import generate_image_with_gemini
+
+    options = {
+        **request.generation_options,
+        "http_options": types.HttpOptions(
+            timeout=max(1, int(request.timeout * 1000)),
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+        **({"system_instruction": request.system_instruction}
+           if request.system_instruction else {}),
+    }
+    try:
+        types.GenerateContentConfig(
+            **options, response_modalities=["IMAGE"],
+            image_config=types.ImageConfig(aspect_ratio=aspect_ratio, image_size="1k"),
+        )
+    except (TypeError, ValueError):
+        raise ConfigurationError("Invalid Gemini image-generation options.") from None
+    for attempt in range(request.max_attempts):
+        try:
+            image = generate_image_with_gemini(
+                model_name=request.model, prompt=request.inputs[0].text,
+                aspect_ratio=aspect_ratio, generation_configs=options,
+                max_retries=1, safe_errors=True,
+            )
+            if not image:
+                raise InvalidOutputError("Gemini did not generate an image.")
+            try:
+                return base64.b64decode(image, validate=True)
+            except ValueError:
+                raise InvalidOutputError("Gemini returned invalid image data.") from None
+        except gemini_errors.APIError as exc:
+            if exc.code in (401, 403):
+                raise AuthenticationError("Gemini authentication or access failed.") from None
+            if exc.code in (408, 429, 500, 502, 503, 504) and attempt + 1 < request.max_attempts:
+                time.sleep(min(2 ** attempt, 8))
+                continue
+            if exc.code == 408:
+                raise ProviderTimeoutError("Gemini image request timed out (HTTP 408).") from None
+            raise ProviderError(f"Gemini image request failed (HTTP {exc.code}).") from None
+        except (TimeoutError, ConnectionError, httpx.TransportError) as exc:
+            if attempt + 1 == request.max_attempts:
+                if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+                    raise ProviderTimeoutError("Gemini image request timed out.") from None
+                raise ProviderError("Gemini image connection failed.") from None
+            time.sleep(min(2 ** attempt, 8))
+        except ValueError:
+            raise AuthenticationError("Gemini credentials are not configured.") from None
+        except BackendError:
+            raise
+        except Exception as exc:
+            raise ProviderError(f"Gemini image generation failed ({type(exc).__name__}).") from None
+    raise ProviderError("Gemini image request attempts exhausted.")

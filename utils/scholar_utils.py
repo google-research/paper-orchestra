@@ -35,10 +35,13 @@ class ScholarlySearchError(BackendError):
     """A scholarly search could not be completed."""
 
 
-def search_scholarly_papers(query: str, limit: int = 10) -> list[dict]:
+def search_scholarly_papers(
+    query: str, limit: int = 10, *, api_key: str | None = None
+) -> list[dict]:
     if not query.strip() or not 1 <= limit <= 100:
         raise ScholarlySearchError("A nonempty search and a valid result limit are required.")
-    headers = {"X-API-KEY": S2_API_KEY} if S2_API_KEY else {}
+    key = S2_API_KEY if api_key is None else api_key
+    headers = {"X-API-KEY": key} if key else {}
     for attempt in range(4):
         try:
             response = requests.get(

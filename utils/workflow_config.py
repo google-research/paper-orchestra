@@ -15,15 +15,17 @@
 """Resolve the writing backend independently from individual model choices."""
 
 import asyncio
+import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from dotenv import dotenv_values
 
 from utils.llm_adapters import (
     AuthenticationError, BackendError, ConfigurationError, LLMRequest, LLMResponse,
-    MediaInput, OutputMode, ProviderError, ProviderTimeoutError, TextInput,
+    MediaInput, OutputMode, Provider, ProviderError, ProviderTimeoutError, TextInput,
     UnsupportedCapabilityError, generate,
 )
 
@@ -103,21 +105,16 @@ def generate_for_agent(
     inputs: tuple[TextInput | MediaInput, ...],
     output_mode: OutputMode,
     system_instruction: str | None = None,
+    generation_options: dict[str, Any] | None = None,
 ) -> LLMResponse:
     model = config.model_for(agent)
-    if config.provider == "copilot":
-        provider = "copilot"
-    elif config.provider == "openai":
-        provider = "openai"
-    elif config.provider == "gemini":
-        provider = "gemini"
-    else:
-        provider = "openai" if any(name in model.lower() for name in ("gpt", "o1", "o3")) else "gemini"
+    provider = provider_for_agent(config, agent)
     tier = config.fusion_tier if provider == "copilot" and model == "fusion" else None
     print(f"LLM stage={agent} provider={provider} model={model}" + (f" tier={tier}" if tier else ""))
     response = generate(LLMRequest(
         provider=provider, model=model, inputs=inputs, system_instruction=system_instruction,
         output_mode=output_mode, fusion_tier=tier, max_attempts=5,
+        generation_options=generation_options or {},
     ))
     if response.actual_model or response.fusion_source_model:
         print(
@@ -125,6 +122,40 @@ def generate_for_agent(
             f" fusion_source_model={response.fusion_source_model or 'unavailable'}"
         )
     return response
+
+
+def provider_for_agent(config: WorkflowConfig, agent: str) -> Provider:
+    if config.provider == "gemini":
+        return "gemini"
+    if config.provider == "openai":
+        return "openai"
+    if config.provider == "copilot":
+        return "copilot"
+    if config.provider is not None:
+        raise ConfigurationError("Unknown LLM provider.")
+    model = config.model_for(agent)
+    return "openai" if any(name in model.lower() for name in ("gpt", "o1", "o3")) else "gemini"
+
+
+def evaluation_model_name(model_name: str, config: WorkflowConfig | None) -> str:
+    if not config:
+        return model_name
+    model = config.model_for("review")
+    provider = provider_for_agent(config, "review")
+    tier = config.fusion_tier if model == "fusion" else None
+    identity = "\0".join((provider, model, tier or ""))
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    return f"{provider}_{digest}"
+
+
+def evaluation_generation_options(config: WorkflowConfig) -> dict[str, float]:
+    return {"temperature": 0.0} if provider_for_agent(config, "review") == "gemini" else {}
+
+
+def evaluation_model_description(model_name: str, config: WorkflowConfig | None) -> str:
+    if not config:
+        return model_name
+    return f"{provider_for_agent(config, 'review')} model={config.model_for('review')}"
 
 
 def has_figure_files(materials_dir: str | Path) -> bool:

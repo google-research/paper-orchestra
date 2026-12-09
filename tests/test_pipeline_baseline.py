@@ -43,7 +43,7 @@ class PipelineBaselineTests(unittest.TestCase):
         (self.template / "template.tex").write_text("Template", encoding="utf-8")
         (self.template / "guidelines.md").write_text("Guidelines", encoding="utf-8")
 
-    def _run_pipeline(self, module, plotting):
+    def _run_pipeline(self, module, plotting, config=None):
         def write_outline(**kwargs):
             Path(kwargs["output_filepath"]).write_text('{"initial": true}', encoding="utf-8")
 
@@ -87,10 +87,13 @@ class PipelineBaselineTests(unittest.TestCase):
             if plotting:
                 plot = stack.enter_context(patch.object(module, "PlottingAgent"))
                 plot.return_value.run.side_effect = write_plot
+            if config:
+                stack.enter_context(patch.object(module, "validate_workflow"))
             with contextlib.redirect_stdout(io.StringIO()):
                 result = module.write_single_paper(
                     str(self.base), str(self.template), writer_model_name="writer-model",
                     reflection_model_name="review-model", research_cutoff="2022-10",
+                    **({"workflow_config": config} if config else {}),
                 )
 
         self.assertTrue(result)
@@ -104,6 +107,8 @@ class PipelineBaselineTests(unittest.TestCase):
         self.assertEqual(section.call_args.kwargs["model_name"], "writer-model")
         self.assertEqual(refinement.call_args.kwargs["model_name"], "review-model")
         if plotting:
+            if config:
+                self.assertIs(plot.call_args.kwargs["workflow_config"], config)
             self.assertEqual(
                 json.loads((writeup / "figures" / "info.json").read_text()),
                 [{"name": "plot.png", "caption": "Plot caption"}],
@@ -154,6 +159,13 @@ class PipelineBaselineTests(unittest.TestCase):
 
     def test_pipeline_with_plotting(self):
         self._run_pipeline(paper_writer_with_plotting, plotting=True)
+
+    def test_explicit_gemini_config_reaches_plotting_agent(self):
+        config = resolve_workflow_config(
+            provider_override="gemini", writer_model="writer-model", reflection_model="review-model",
+            dotenv_path=self.root / ".env",
+        )
+        self._run_pipeline(paper_writer_with_plotting, plotting=True, config=config)
 
     def test_both_pipelines_retry_agent_errors_then_report_failure(self):
         for module in (paper_writer, paper_writer_with_plotting):

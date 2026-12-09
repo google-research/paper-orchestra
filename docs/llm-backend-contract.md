@@ -3,7 +3,8 @@
 This document records the legacy baseline and the
 [backend migration](./llm-backend-migration-plan.md). The explicit adapter API
 is wired into the core workflow when a provider or search backend is selected.
-Plotting utilities and standalone evaluators remain outside that migration.
+Configured plotting and standalone evaluators also use the adapter interfaces;
+legacy calls without configuration retain their existing paths.
 
 ## Legacy provider call inventory
 
@@ -141,14 +142,23 @@ Copilot accepts text and raster image attachments, but not native PDF. The
 core workflow renders PDF pages to images for Copilot and OpenAI: visual
 layout is preserved, while native PDF structure and text semantics are lost.
 Image support is checked against advertised model capabilities where available;
-unknown support must still be verified at execution. The adapter does not
-provide search or image generation. Semantic Scholar discovery is separate from
+unknown support must still be verified at execution. The text adapter does not provide search. The separate `generate_image` entry
+point supports Gemini diagram generation and rejects Copilot and OpenAI.
+Semantic Scholar discovery is separate from
 writing. Broad search results are screened by the configured writing model,
 and only IDs returned by the search service can be selected. Relevance still
 requires human review. Rate-limit retries are bounded, and configured LaTeX
 compilation checks command failures without printing document-bearing compiler
 output. Gemini Google Search remains available explicitly. Copilot and OpenAI
-plotting are rejected. See the [README](../README.md#selecting-a-writing-provider)
+plotting are rejected. Gemini plotting uses explicit plotting and image models;
+it executes generated Python code with local process permissions. Standalone
+evaluators accept `workflow_config` and use the `review` model; PDF evaluators
+send native PDFs to Gemini and rendered pages to Copilot/OpenAI. Their automatic
+cache names distinguish provider, model and Fusion tier. Configured evaluator
+batches run sequentially, ignoring `max_workers`, to avoid unsupported PyMuPDF
+multithreading; callers must not run PDF-processing operations concurrently in
+threads. These optional paths
+have not been live-verified. See the [README](../README.md#selecting-a-writing-provider)
 for configuration, privacy, and live-verification limits.
 
 Output modes are `text`, `json`, `latex`, and `json_latex`. JSON must parse

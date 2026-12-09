@@ -13,6 +13,8 @@
 # limitations under the License.
 
 from .gemini_utils import call_gemini_with_text_prompt
+from .llm_adapters import TextInput
+from .workflow_config import WorkflowConfig, generate_for_agent
 
 extract_title_prompt_template = """You are an expert bibliographic parser. Extract the full research paper title from the messy citation text below.
 
@@ -33,8 +35,14 @@ Input Citation:
 Title:"""
 
 
-def extract_paper_title_from_citation(citation_text: str):
+def extract_paper_title_from_citation(
+    citation_text: str, workflow_config: WorkflowConfig | None = None
+):
     instruction = extract_title_prompt_template.format(citation_text=citation_text)
+    if workflow_config:
+        return generate_for_agent(
+            workflow_config, "review", (TextInput(instruction),), "text"
+        ).output.strip()
     response_dict = call_gemini_with_text_prompt(
         prompt=instruction,
         model_name="gemini-3-flash-preview",

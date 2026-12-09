@@ -136,9 +136,44 @@ layout is retained but native PDF structure and text semantics are not.
 Gemini's configured path uses native PDF input. Model image support may be
 unknown until a request is made. Local `pdflatex` and `bibtex` are required
 for PDF compilation. Configured workflows fail on compiler errors without
-printing compiler output, which can contain research text. Copilot and OpenAI
-plotting are not supported; existing Gemini plotting remains available. The
-frontend offers provider and model selection and launches the same CLI.
+printing compiler output, which can contain research text. The frontend offers
+provider and model selection and launches the same CLI.
+
+### Optional plotting and evaluators
+
+Plotting remains Gemini-only: Copilot and OpenAI plotting are rejected before
+the workflow starts, and their image generation is not supported. Configured
+Gemini plotting uses `--plotting_model_name` for text and
+`--image_model_name` for diagram generation. Plotting executes
+model-generated Python code with the application's local permissions; use it
+only in an appropriately isolated environment with trusted inputs.
+
+Standalone evaluators can use an explicit `WorkflowConfig`; they use its
+`review` model (agent override, reflection stage, then default). Existing calls
+without a configuration retain legacy routing. For example:
+
+```python
+from autoraters.lit_review_quality import rate_single_paper
+from utils.workflow_config import resolve_workflow_config
+
+config = resolve_workflow_config(provider_override="copilot", default_model="fusion")
+rating = rate_single_paper("paper.pdf", workflow_config=config)
+```
+
+The citation, literature-quality, and side-by-side evaluator batch functions
+also accept `workflow_config`. For Copilot and OpenAI, PDF evaluators send
+rendered page images instead of native PDFs; Gemini receives native PDFs.
+OpenAI PDF evaluation also includes extracted paper text, as in the legacy
+OpenAI evaluators.
+Configured evaluator batches run sequentially, ignoring `max_workers`, because
+PyMuPDF does not support multithreading. Do not run PDF-processing calls
+concurrently in threads.
+Automatic output/cache filenames distinguish configured provider, review model,
+and Fusion tier. If supplying an explicit output or cache path, keep results
+from different configurations separate. Citation evaluation sends extracted
+titles to Semantic Scholar. Explicit configured failures are surfaced rather
+than converted to empty ratings. Optional workflows have offline regression
+coverage but have not been verified live with these provider paths.
 
 ### Copilot setup and verification
 
