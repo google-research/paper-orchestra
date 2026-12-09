@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+from thefuzz import fuzz  # type: ignore
 import os
 import re
 import datetime
@@ -22,11 +23,10 @@ from typing import List, Optional, Dict
 from pydantic import BaseModel
 from google.genai import types  # type: ignore
 
-from methods.prompts.literature_review_agent import (
-    literature_review_agent_writter_prompt,
-)
+from methods.prompts.domains import get_prompts
 from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
-from utils.scholar_utils import s2_title_search
+from utils.scholar_utils import s2_title_search, openalex_keyword_search
+from utils.gemini_utils import GeminiQuotaExhausted
 
 
 class CandidatePaper(BaseModel):
@@ -71,7 +71,10 @@ class HybridLiteratureAgent:
         output_dir: str,
         model_name: str = "gemini-3.1-pro-preview",
         max_workers: int = 5,
+        domain: str = "ai",
     ):
+        self.prompts = get_prompts(domain)
+        self.domain = domain
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
 
@@ -85,6 +88,9 @@ class HybridLiteratureAgent:
         }
         self.context_files = self._load_context_files()
         self.google_search_tool = types.Tool(google_search=types.GoogleSearch())
+        # Switched off automatically if the Gemini key has no Google Search
+        # grounding quota (e.g. the free tier); discovery then uses OpenAlex.
+        self.google_search_available = True
 
         self.registry_lock = threading.Lock()
         self.print_lock = threading.Lock()
@@ -359,7 +365,7 @@ class HybridLiteratureAgent:
                     ),
                     title=s2_data["title"],
                     authors=authors_list,
-                    venue=s2_data.get("venue") or "arXiv",
+                    venue=s2_data.get("venue") or j_info.get("name") or "arXiv",
                     year=s2_data.get("year") or cand_year,
                     abstract=abstract_text,
                     citation_count=s2_data.get("citationCount") or 0,
@@ -438,7 +444,7 @@ class HybridLiteratureAgent:
             
             INSTRUCTIONS:
             1. Use Google Search to find the EXACT title and year of this paper.
-            2. If the hint refers to a dataset, model architecture, or baseline (e.g., "research paper introducing..."), you MUST find the primary, original paper that introduced it.
+            2. If the hint refers to a dataset, survey, scale, theory, statistical method, model architecture, or baseline (e.g., "research paper introducing..." or "original source introducing..."), you MUST find the primary, original paper that introduced it.
             3. Return EXACTLY 1 candidate paper that matches best.
 
             YOU MUST return the results in json format (```json content```) following this schema:
@@ -454,25 +460,79 @@ class HybridLiteratureAgent:
             CUTOFF DATE: Published BEFORE {cutoff_date}
             
             INSTRUCTIONS:
-            1. Use Google Search to find REAL papers (ArXiv, CVPR, NeurIPS, ICML, ICLR, etc.).
-            2. Only return papers published in top-tier conferences or journals, or highly-cited works, or the exact state-of-the-art relevant to the task.
+            1. {self.prompts['lit_discovery_sources']}
+            2. {self.prompts['lit_discovery_quality_rule']}
 
             YOU MUST return the results in json format (```json content```) following this schema:
             {DiscoveryResult.model_json_schema()}
             """
 
-        response_dict = call_gemini_with_contents(
-            model_name="gemini-3-flash-preview",
-            contents=[prompt],
-            generation_configs={
-                "tools": [self.google_search_tool],
-                "temperature": 0.1 if task.get("search_type") == "targeted" else 0.4,
-            },
-        )
+        if not self.google_search_available:
+            return self._discover_candidates_without_google(task, cutoff_date)
+
+        try:
+            response_dict = call_gemini_with_contents(
+                model_name="gemini-3-flash-preview",
+                contents=[prompt],
+                generation_configs={
+                    "tools": [self.google_search_tool],
+                    "temperature": 0.1 if task.get("search_type") == "targeted" else 0.4,
+                },
+            )
+        except GeminiQuotaExhausted:
+            if self.google_search_available:
+                self.google_search_available = False
+                self._safe_print(
+                    "   ⚠️ Google Search grounding is unavailable for this Gemini key "
+                    "(e.g. free tier). Switching paper discovery to OpenAlex."
+                )
+            return self._discover_candidates_without_google(task, cutoff_date)
 
         if response_dict["parsed_response"]:
             return response_dict["parsed_response"].get("candidates", [])
         return []
+
+    def _discover_candidates_without_google(self, task, cutoff_date) -> list:
+        """Candidate discovery without Google Search grounding.
+
+        - Exploration tasks: keyword search on OpenAlex.
+        - Targeted tasks: search OpenAlex for the title or name in the hint
+          (no AI request, to save quota); the enrichment step then verifies it.
+        """
+        if task.get("search_type") != "targeted":
+            results = openalex_keyword_search(task["focus"], cutoff_date, limit=10)
+            # Keep the most relevant, at least modestly cited works.
+            results = [r for r in results if r["cited_by_count"] >= 3][:6]
+            return [
+                CandidatePaper(
+                    title=r["title"],
+                    year=int(r["year"]),
+                    reason=f"OpenAlex keyword match for '{task['focus']}'",
+                )
+                for r in results
+            ]
+
+        # Targeted hint. Only hints that give an exact title, e.g.
+        # "Cox (Regression Models and Life-Tables)", are looked up (on OpenAlex,
+        # without spending an AI request). Name-only hints such as "original source
+        # introducing 'General Strain Theory'" are skipped: keyword search tends to
+        # return later works that merely use the name, and a wrong citation is
+        # worse than a missing one.
+        hint = task["focus"]
+        titles = re.findall(r"\(([^()]{8,})\)\s*$", hint)
+        if not titles:
+            return []
+        results = openalex_keyword_search(titles[0], cutoff_date, limit=5)
+        if not results:
+            return []
+        best = results[0]
+        return [
+            CandidatePaper(
+                title=best["title"],
+                year=int(best["year"]),
+                reason=f"OpenAlex match for citation hint '{hint}'",
+            )
+        ]
 
     def _synthesize_content(self, outline, papers: List[PaperData], cutoff_date: str):
         paper_keys = [p.citation_key for p in papers]
@@ -489,13 +549,13 @@ class HybridLiteratureAgent:
             "collected_papers": papers_payload,
         }
 
-        writer_system_prompt = literature_review_agent_writter_prompt.format(
+        writer_system_prompt = self.prompts["lit_review_writer"].format(
             paper_count=len(papers),
-            min_cite_paper_count=int(len(papers) * 0.9),
+            min_cite_paper_count=int(len(papers) * self.prompts["min_cite_ratio"]),
             cutoff_date=cutoff_date,
         )
 
-        user_prompt = "Generate the LaTeX for Introduction and Related Work sections."
+        user_prompt = self.prompts["lit_writer_user_prompt"]
         response_dict = call_gemini_with_contents(
             model_name=self.model_name,
             contents=[user_prompt, json.dumps(context_payload)],
@@ -537,6 +597,33 @@ class HybridLiteratureAgent:
         title_part = "".join(meaningful[:2]) if meaningful else "Paper"
         return f"{clean_author}{year_str}{title_part}"
 
+    @staticmethod
+    def _bib_escape(text: str) -> str:
+        """Escapes LaTeX special characters that commonly appear in titles and
+        journal names (e.g. "Punishment & Society")."""
+        if not text:
+            return text
+        return re.sub(r"(?<!\\)([&%#_])", r"\\\1", text)
+
+    @staticmethod
+    def _protect_proper_nouns(title: str) -> str:
+        """biblatex-apa converts titles to APA sentence case, which also lowercases
+        proper nouns ("Norway"). When a title is already in sentence case (most
+        words after the first are lowercase), its remaining capitalized words are
+        names or acronyms, so wrap them in braces to keep their capitals. Title Case
+        titles are left for biblatex to convert."""
+        words = title.split()
+        if len(words) < 3:
+            return title
+        rest = [w for w in words[1:] if w[:1].isalpha()]
+        capitalized = [w for w in rest if w[:1].isupper()]
+        if not rest or len(capitalized) / len(rest) >= 0.5:
+            return title
+        return " ".join(
+            [words[0]]
+            + ["{" + w + "}" if w[:1].isupper() and "{" not in w else w for w in words[1:]]
+        )
+
     def _generate_bibtex(self, papers: List[PaperData]) -> str:
         entries = []
         seen_keys = set()
@@ -553,11 +640,17 @@ class HybridLiteratureAgent:
             author_str = " and ".join(p.authors) if p.authors else "Unknown"
             entry_type = "article" if p.journal else "inproceedings"
 
-            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{p.title}}},\n  author={{{author_str}}},\n"
+            title = p.title
+            if title.isupper():  # e.g. "FOUNDATION FOR A GENERAL STRAIN THEORY"
+                title = title.title()
+            title = self._bib_escape(title.rstrip("*").strip())
+            if self.domain == "social_science":
+                title = self._protect_proper_nouns(title)
+            entry = f"@{entry_type}{{{p.citation_key},\n  title={{{title}}},\n  author={{{author_str}}},\n"
             if p.journal:
-                entry += f"  journal={{{p.journal}}},\n"
+                entry += f"  journal={{{self._bib_escape(p.journal)}}},\n"
             else:
-                entry += f"  booktitle={{{p.venue}}},\n"
+                entry += f"  booktitle={{{self._bib_escape(p.venue)}}},\n"
             entry += f"  year={{{p.year}}}"
             if p.volume:
                 entry += f",\n  volume={{{p.volume}}}"
