@@ -46,8 +46,9 @@ This plan does not include adapting prompts to a new research domain.
   model names but do not select a provider explicitly. The plotting and
   non-plotting pipeline entry points duplicate orchestration and must remain
   consistent.
-- No automated test suite or linter is currently configured. Establish
-  focused offline baseline tests before changing provider behavior.
+- Focused offline baseline tests and an initial explicit adapter API exist.
+  The adapters are not yet wired into the paper-writing pipeline. No linter is
+  currently configured.
 
 ## Design
 
@@ -79,12 +80,38 @@ This plan does not include adapting prompts to a new research domain.
    variants and the frontend. Document how stage-specific models map to the
    selected provider.
 
-### Model selection and Copilot Fusion
+### Provider and model configuration
+
+- Let the project-root `.env` set the default writing provider with
+  `LLM_PROVIDER`. An explicit `--llm_provider` CLI option overrides it for
+  one run; an already-set process environment variable takes precedence over
+  the `.env` value. Resolve configuration consistently before starting either
+  pipeline variant, including runs launched from the frontend.
+- If no provider is selected through the CLI, environment, or `.env`, retain
+  the existing CLI defaults and legacy model-name routing. A configured
+  provider is explicit even when it comes from `.env`; do not infer a different
+  provider from the model name. Reject an invalid explicit provider rather
+  than falling back.
+- Keep provider selection separate from model selection. An explicitly supplied
+  model flag remains an override, but the CLI's implicit Gemini model defaults
+  must not be treated as user choices when a different provider is selected.
+  Use the selected provider's documented default or require an explicit model
+  if it has no default.
+- Configure literature discovery independently of the writing provider.
+  Preserve the existing Gemini Google Search path for legacy runs, and do not
+  silently use Gemini search for a Copilot run: the Copilot core workflow must
+  work without Gemini credentials or network calls.
+- Keep `.env` out of version control. Document non-secret configuration
+  examples separately from provider authentication and do not log credentials
+  or research inputs.
 
 - Select a provider for the run and allow a default model or routing choice,
   with optional stage and agent overrides. Resolve choices in this order:
   agent override, stage override, run default, then the documented default for
   that provider. Keep existing model flags and their behavior compatible.
+
+### Copilot Fusion
+
 - Offer Copilot Fusion as an explicit Copilot model choice, not a new default
   or a separate provider. The
   [Copilot Python SDK](https://github.com/microsoft/copilot-sdk/blob/main/python/README.md)
@@ -151,9 +178,12 @@ This plan does not include adapting prompts to a new research domain.
 - Support the actual image/PDF inputs used by the core workflow or fail
   explicitly before execution. If a text-extraction or image-rendering
   alternative is chosen, document and test any loss of visual context.
-- Thread provider settings through the CLI, both pipeline variants, and the
-  frontend; keep existing invocations compatible. Apply and test model
-  selection precedence, including stage and agent overrides.
+- Resolve `.env`, process environment, and CLI provider settings and thread
+  them through both pipeline variants and the frontend. Keep existing
+  invocations compatible; distinguish explicitly supplied model flags from
+  legacy defaults, including values automatically passed by the frontend.
+  Apply and test model selection precedence, including stage and agent
+  overrides.
 - Expose stage failures and selected provider/model metadata without logging
   research prompts or credentials; do not mask failures as successful runs.
 - Verify: a deterministic, mocked end-to-end run produces the expected
@@ -180,8 +210,9 @@ This plan does not include adapting prompts to a new research domain.
 - Update the README and frontend instructions with provider selection,
   supported capabilities, authentication, runtime setup, search behavior,
   limitations, and examples. Document Fusion selection, tier availability,
-  model overrides, and routing's cost and reproducibility implications. Document
-  that PDF compilation requires local LaTeX tools.
+  model overrides, `.env` and CLI precedence, and routing's cost and
+  reproducibility implications. Document that PDF compilation requires local
+  LaTeX tools.
 - Run the focused test suite and CLI/frontend smoke checks; compare existing
   Gemini defaults and output artifacts against the baseline. Clearly separate
   offline test results from live-provider verification.
@@ -193,11 +224,17 @@ This plan does not include adapting prompts to a new research domain.
   search access, sample materials, and local LaTeX dependencies.
 - Existing Gemini and OpenAI configurations retain their documented behavior;
   provider selection does not depend on ambiguous model-name matching.
+- The project `.env` can select the provider, an explicit CLI provider wins
+  for one run, and the process environment takes precedence over `.env`.
+  Unset provider selection preserves legacy behavior; invalid explicit values
+  fail visibly.
 - Users can explicitly choose Fusion or a fixed Copilot model and override
   models for stages or agents; precedence, unsupported choices, and observable
-  routing metadata are tested without changing existing defaults.
-- Literature discovery performs a real configured search, applies the cutoff,
-  produces verifiable citations, and surfaces search/enrichment failures.
+  routing metadata are tested without applying implicit Gemini model defaults
+  to another explicitly selected provider.
+- Literature discovery is independently configurable, performs a real
+  configured search, applies the cutoff, produces verifiable citations, and
+  surfaces search/enrichment failures.
 - Required multimodal inputs and structured outputs are handled faithfully or
   rejected explicitly; unsupported functionality is never silently skipped.
 - Tests cover both successful and failing adapter paths, and documentation

@@ -2,6 +2,7 @@ google-genai
 joblib
 json_repair
 matplotlib
+microsoft-copilot-sdk==2.0.7
 numpy
 openai
 opencv-python
