@@ -35,8 +35,13 @@ from typing import List, Dict
 from methods.prompts.section_writing_agent import section_writing_agent_prompt
 from utils.gemini_utils import parse_gemini_latex_results
 from utils.llm_backend_utils import call_llm_with_images
+from utils.llm_adapters import MediaInput, TextInput, UnsupportedCapabilityError
+from utils.workflow_config import WorkflowConfig, generate_for_agent
+from utils.workflow_media import render_pdf_pages
 
 import json
+import mimetypes
+from pathlib import Path
 from typing import List, Dict
 
 
@@ -51,9 +56,11 @@ class SectionWritingAgent:
         figures_info_path: str,
         guidelines_path: str,
         model_name: str = "gemini-3.1-pro-preview",
+        workflow_config: WorkflowConfig | None = None,
     ):
 
         self.model_name = model_name
+        self.workflow_config = workflow_config
         self.system_prompt = section_writing_agent_prompt
 
         self.outline_path = outline_path
@@ -69,6 +76,8 @@ class SectionWritingAgent:
             with open(file_path, "r", encoding="utf-8") as f:
                 return f.read()
         except FileNotFoundError:
+            if self.workflow_config:
+                raise
             return f"[Error: File {file_path} not found]"
 
     def _read_json(self, file_path: str) -> Dict:
@@ -76,6 +85,10 @@ class SectionWritingAgent:
             with open(file_path, "r", encoding="utf-8") as f:
                 return json.load(f)
         except (FileNotFoundError, json.JSONDecodeError):
+            if self.workflow_config:
+                if file_path == self.figures_info_path and not Path(file_path).parent.exists():
+                    return {}
+                raise
             return {}
 
     def _format_figures_context(self, figures_info: List[Dict]) -> str:
@@ -90,8 +103,11 @@ class SectionWritingAgent:
         context = "### AVAILABLE FIGURES LIST\n"
         for idx, fig in enumerate(figures_info, 1):
             name = fig.get("name", f"figure_{idx}.jpg")
-            if (
-                name
+            if self.workflow_config and name and not Path(name).suffix:
+                name += ".png"
+            elif (
+                not self.workflow_config
+                and name
                 and not name.endswith(".png")
                 and not name.endswith(".jpg")
                 and not name.endswith(".pdf")
@@ -162,6 +178,8 @@ class SectionWritingAgent:
                             image_paths.append(img_path)
 
         except Exception as e:
+            if self.workflow_config:
+                raise
             return f"Error reading input files: {str(e)}"
 
         user_prompt = f"""
@@ -198,18 +216,39 @@ Here are the input materials for the paper.
 """
 
         print(" > Generating paper content with Multimodal Images...")
-        response_dict = call_llm_with_images(
-            prompt=user_prompt,
-            images=image_paths,
-            generation_configs={
-                "system_instruction": self.system_prompt,
-                "temperature": 0.7,
-            },
-            model_name=self.model_name,
-            result_parsing_func=parse_gemini_latex_results,
-            check_parsed_response_not_none=True,
-        )
-        cleaned_latex = response_dict["parsed_response"]
+        if self.workflow_config:
+            inputs: list[TextInput | MediaInput] = [TextInput(user_prompt)]
+            for figure in figures_info:
+                name = figure.get("name")
+                if not name:
+                    raise ValueError("A figure is missing its filename.")
+                if not Path(name).suffix:
+                    name += ".png"
+                path = Path(figures_dir) / name
+                if path.suffix.lower() == ".pdf":
+                    inputs.extend(render_pdf_pages(path))
+                else:
+                    mime_type = mimetypes.guess_type(path.name)[0]
+                    if mime_type not in ("image/png", "image/jpeg", "image/gif", "image/webp"):
+                        raise UnsupportedCapabilityError("Unsupported figure image type.")
+                    inputs.append(MediaInput(path.read_bytes(), mime_type))
+            cleaned_latex = generate_for_agent(
+                self.workflow_config, "section", tuple(inputs), "latex",
+                system_instruction=self.system_prompt,
+            ).output
+        else:
+            response_dict = call_llm_with_images(
+                prompt=user_prompt,
+                images=image_paths,
+                generation_configs={
+                    "system_instruction": self.system_prompt,
+                    "temperature": 0.7,
+                },
+                model_name=self.model_name,
+                result_parsing_func=parse_gemini_latex_results,
+                check_parsed_response_not_none=True,
+            )
+            cleaned_latex = response_dict["parsed_response"]
 
         with open(output_path, "w", encoding="utf-8") as f:
             f.write(cleaned_latex)

@@ -41,6 +41,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from methods.paper_writer import write_single_paper
 from utils.pdf_utils import pdf_to_grid_images
+from utils.llm_adapters import ConfigurationError
+from utils.workflow_config import resolve_workflow_config
 
 st.set_page_config(
     page_title="Paper Orchestra - AI Paper Writer",
@@ -142,10 +144,26 @@ def render_sidebar():
         except Exception as exception_object:
             st.sidebar.error(f"Error loading example: {exception_object}")
 
-    models = ["gemini-3.1-pro-preview", "gemini-3-flash-preview"]
-    selected_model = st.sidebar.selectbox(
-        "Select Model", models, disabled=st.session_state.locked
+    selected_provider = st.sidebar.selectbox(
+        "Writing provider", ["Environment / legacy", "gemini", "openai", "copilot"],
+        disabled=st.session_state.locked,
     )
+    provider_override = None if selected_provider == "Environment / legacy" else selected_provider
+    try:
+        effective_provider = resolve_workflow_config(provider_override=provider_override).provider
+    except ConfigurationError as exc:
+        st.sidebar.error(str(exc))
+        st.stop()
+    if effective_provider in ("copilot", "openai"):
+        selected_model = st.sidebar.text_input(
+            "Model identifier", placeholder="For example: fusion",
+            disabled=st.session_state.locked,
+        ).strip()
+    else:
+        models = ["gemini-3.1-pro-preview", "gemini-3-flash-preview"]
+        selected_model = st.sidebar.selectbox(
+            "Select Model", models, disabled=st.session_state.locked
+        )
 
     templates = ["cvpr2025", "iclr2025"]
     selected_template = st.sidebar.selectbox(
@@ -156,7 +174,7 @@ def render_sidebar():
     enable_plotting = st.sidebar.selectbox(
         "Enable Figure Generation",
         plotting_options,
-        index=0,
+        index=1 if effective_provider in ("copilot", "openai") else 0,
         disabled=st.session_state.locked,
     )
 
@@ -181,10 +199,10 @@ def render_sidebar():
     if st.session_state.get("email_confirmed"):
         st.sidebar.success("📧 Email confirmed successfully!")
 
-    return selected_model, selected_template, enable_plotting, email_input
+    return selected_provider, selected_model, selected_template, enable_plotting, email_input
 
 
-selected_model, selected_template, enable_plotting, email_input = render_sidebar()
+selected_provider, selected_model, selected_template, enable_plotting, email_input = render_sidebar()
 
 # ------------------------------------------------------------------------
 # UI COMPONENT FUNCTIONS
@@ -300,7 +318,7 @@ def render_pdf_and_snapshots(pdf_path, snapshots_directory, download_key):
 
 
 def handle_live_execution(
-    steps, email_input, selected_template, selected_model, enable_plotting
+    steps, email_input, selected_template, selected_provider, selected_model, enable_plotting
 ):
     if st.session_state.running:
 
@@ -345,15 +363,15 @@ def handle_live_execution(
                 run_directory,
                 "--latex_template_dir",
                 os.path.join(base_directory, "templates", selected_template),
-                "--writer_model_name",
-                selected_model,
-                "--reflection_model_name",
-                selected_model,
                 "--idea_filename",
                 "idea_sparse.md",
                 "--experimental_log_filename",
                 "experimental_log.md",
             ]
+            if selected_provider != "Environment / legacy":
+                command.extend(["--llm_provider", selected_provider])
+            if selected_model:
+                command.extend(["--llm_model", selected_model])
             if enable_plotting == "Yes":
                 command.extend(
                     [
@@ -409,6 +427,11 @@ def handle_live_execution(
                         else:
                             with open(figure_path, "wb") as file_object:
                                 file_object.write(figure["file"].getvalue())
+                    with open(os.path.join(figures_directory, "info.json"), "w", encoding="utf-8") as file_object:
+                        json.dump([
+                            {"name": figure["name"], "caption": figure.get("caption", "")}
+                            for figure in figures_list
+                        ], file_object, indent=2)
 
                     process = subprocess.Popen(
                         execution_command,
@@ -1078,5 +1101,5 @@ else:
                 st.info("No refinement progress available yet.")
 
     handle_live_execution(
-        steps, email_input, selected_template, selected_model, enable_plotting
+        steps, email_input, selected_template, selected_provider, selected_model, enable_plotting
     )

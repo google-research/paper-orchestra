@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 with contextlib.redirect_stdout(io.StringIO()):
     from methods import paper_writer, paper_writer_with_plotting
+from utils.workflow_config import resolve_workflow_config
 
 
 class PipelineBaselineTests(unittest.TestCase):
@@ -111,6 +112,45 @@ class PipelineBaselineTests(unittest.TestCase):
 
     def test_pipeline_without_plotting(self):
         self._run_pipeline(paper_writer, plotting=False)
+
+    def test_explicit_copilot_config_reaches_every_core_agent(self):
+        config = resolve_workflow_config(
+            provider_override="copilot", default_model="fusion",
+            dotenv_path=self.root / ".env",
+        )
+        with patch.object(paper_writer, "OutlineAgent") as outline, patch.object(
+            paper_writer, "HybridLiteratureAgent"
+        ) as literature, patch.object(
+            paper_writer, "SectionWritingAgent"
+        ) as section, patch.object(
+            paper_writer, "ContentRefinementAgent"
+        ) as refinement, patch.object(paper_writer, "validate_workflow"):
+            outline.return_value.run.side_effect = lambda **kwargs: Path(
+                kwargs["output_filepath"]
+            ).write_text("{}")
+
+            def write_literature(**kwargs):
+                output = self.base / "literature_agent_output"
+                output.mkdir()
+                for name in ("outline_v1.json", "updated_template.tex", "references.bib", "citation_map.json"):
+                    (output / name).write_text("{}")
+
+            literature.return_value.run.side_effect = write_literature
+            section.return_value.run.side_effect = lambda **kwargs: Path(
+                kwargs["output_path"]
+            ).write_text("draft")
+
+            def write_pdf(**kwargs):
+                pdf = self.base / "content_refinement_workdir" / "refined.pdf"
+                pdf.write_bytes(b"%PDF")
+                return str(pdf)
+
+            refinement.return_value.run.side_effect = write_pdf
+            self.assertTrue(paper_writer.write_single_paper(
+                str(self.base), str(self.template), workflow_config=config,
+            ))
+            for agent in (outline, literature, section, refinement):
+                self.assertIs(agent.call_args.kwargs["workflow_config"], config)
 
     def test_pipeline_with_plotting(self):
         self._run_pipeline(paper_writer_with_plotting, plotting=True)

@@ -18,6 +18,9 @@ import os
 import shutil
 from datetime import datetime
 
+from utils.llm_adapters import ConfigurationError
+from utils.workflow_config import has_figure_files, resolve_workflow_config, validate_workflow
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -51,13 +54,24 @@ def main():
     )
     parser.add_argument(
         "--writer_model_name",
-        default="gemini-3.1-pro-preview",
+        default=None,
         help="LLM for writer and literature agents.",
     )
     parser.add_argument(
         "--reflection_model_name",
-        default="gemini-3.1-pro-preview",
+        default=None,
         help="LLM for reflection agents.",
+    )
+    parser.add_argument("--llm_provider", help="Writing provider: gemini, openai, or copilot.")
+    parser.add_argument("--llm_model", help="Default model for the selected provider.")
+    parser.add_argument(
+        "--llm_agent_model", action="append", default=[], metavar="AGENT=MODEL",
+        help="Override the model for outline, literature, section, review, refinement, or formatting.",
+    )
+    parser.add_argument("--llm_fusion_tier", choices=("standard", "high", "max"))
+    parser.add_argument(
+        "--literature_search", choices=("gemini_google", "semantic_scholar"),
+        help="Literature discovery backend, independent of the writing provider.",
     )
     parser.add_argument(
         "--research_cutoff",
@@ -89,6 +103,31 @@ def main():
 
     args = parser.parse_args()
 
+    agent_models = {}
+    for override in args.llm_agent_model:
+        agent, separator, model = override.partition("=")
+        if not separator or agent not in (
+            "outline", "literature", "section", "review", "refinement", "formatting"
+        ) or not model.strip() or agent in agent_models:
+            parser.error("Each --llm_agent_model must be a unique AGENT=MODEL.")
+        agent_models[agent] = model
+    try:
+        config = resolve_workflow_config(
+            provider_override=args.llm_provider,
+            default_model=args.llm_model,
+            writer_model=args.writer_model_name,
+            reflection_model=args.reflection_model_name,
+            agent_models=agent_models,
+            search_provider=args.literature_search,
+            fusion_tier=args.llm_fusion_tier,
+        )
+        for agent in ("outline", "literature", "section", "review", "refinement", "formatting"):
+            config.model_for(agent)
+        if args.use_plotting and config.provider in ("copilot", "openai"):
+            raise ConfigurationError("Plotting is not supported with this writing provider.")
+    except ConfigurationError as exc:
+        parser.error(str(exc))
+
     if args.research_cutoff is None:
         args.research_cutoff = datetime.now().strftime("%Y-%m")
 
@@ -97,6 +136,12 @@ def main():
             f"Error: Raw materials directory '{args.raw_materials_dir}' does not exist."
         )
         sys.exit(1)
+
+    if config.provider or args.literature_search or agent_models:
+        try:
+            validate_workflow(config, requires_section_images=has_figure_files(args.raw_materials_dir))
+        except ConfigurationError as exc:
+            parser.error(str(exc))
 
     if args.output_dir:
         base_dir = args.output_dir
@@ -147,12 +192,13 @@ def main():
             latex_template_dir=args.latex_template_dir,
             idea_filename=args.idea_filename,
             experimental_log_filename=args.experimental_log_filename,
-            writer_model_name=args.writer_model_name,
-            reflection_model_name=args.reflection_model_name,
+            writer_model_name=config.model_for("section"),
+            reflection_model_name=config.model_for("refinement"),
             plotting_model_name=args.plotting_model_name,
             image_model_name=args.image_model_name,
             research_cutoff=args.research_cutoff,
             plotting_max_critic_rounds=args.plotting_max_critic_rounds,
+            **({"workflow_config": config} if config.provider or args.literature_search or agent_models else {}),
         )
     else:
         from methods.paper_writer import write_single_paper
@@ -166,9 +212,10 @@ def main():
             latex_template_dir=args.latex_template_dir,
             idea_filename=args.idea_filename,
             experimental_log_filename=args.experimental_log_filename,
-            writer_model_name=args.writer_model_name,
-            reflection_model_name=args.reflection_model_name,
+            writer_model_name=config.model_for("section"),
+            reflection_model_name=config.model_for("refinement"),
             research_cutoff=args.research_cutoff,
+            **({"workflow_config": config} if config.provider or args.literature_search or agent_models else {}),
         )
 
 

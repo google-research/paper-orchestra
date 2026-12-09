@@ -190,6 +190,7 @@ class CopilotAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.client = AsyncMock()
         self.client.__aenter__.return_value = self.client
         self.client.get_auth_status.return_value = SimpleNamespace(is_authenticated=True)
+        self.client.list_models.return_value = []
         self.session = AsyncMock()
         self.session.on = Mock(return_value=Mock())
         self.session.__aenter__.return_value = self.session
@@ -323,12 +324,32 @@ class CopilotAdapterTests(unittest.IsolatedAsyncioTestCase):
             await llm.generate_async(request("copilot"))
         self.client.stop.assert_awaited_once()
 
-    async def test_media_rejected_and_sync_bridge_fails_inside_loop(self):
+    async def test_copilot_sends_images_as_blob_attachments(self):
+        await llm.generate_async(request(
+            "copilot", inputs=(llm.TextInput("Describe image:"),
+                               llm.MediaInput(b"image", "image/png"))
+        ))
+        args = self.session.send_and_wait.await_args
+        self.assertIn("Describe image:", args.args[0])
+        self.assertEqual(args.kwargs["attachments"], [
+            {"type": "blob", "data": "aW1hZ2U=", "mimeType": "image/png",
+             "displayName": "input-1.png"},
+        ])
+
+    async def test_copilot_rejects_images_when_model_reports_no_vision(self):
+        self.client.list_models.return_value = [SimpleNamespace(
+            id="fixed", capabilities=SimpleNamespace(
+                supports=SimpleNamespace(vision=False)
+            ),
+        )]
         with self.assertRaises(llm.UnsupportedCapabilityError):
             await llm.generate_async(request(
-                "copilot", inputs=(llm.MediaInput(b"image", "image/png"),)
+                "copilot", model="fixed",
+                inputs=(llm.TextInput("Describe"), llm.MediaInput(b"image", "image/png")),
             ))
-        self.client_factory.assert_not_called()
+        self.client.create_session.assert_not_awaited()
+
+    async def test_sync_bridge_fails_inside_loop(self):
         with self.assertRaises(llm.ConfigurationError):
             llm.generate(request("copilot"))
 

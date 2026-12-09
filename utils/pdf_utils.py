@@ -15,11 +15,13 @@
 import os
 import subprocess
 import json
+import re
 import shutil
 import rich
 import traceback
 import subprocess
 import os.path as osp
+from pathlib import Path
 
 import pymupdf4llm  # type: ignore
 import pymupdf  # type: ignore
@@ -166,7 +168,29 @@ def get_paper_references_from_pdf(
     return None
 
 
-def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30):
+class LatexCompilationError(RuntimeError):
+    """LaTeX compilation failed without exposing document content."""
+
+
+def _aux_has_citations(cwd, texfile_name):
+    root = Path(cwd).resolve()
+    pending = [root / f"{texfile_name}.aux"]
+    visited = set()
+    while pending:
+        path = pending.pop().resolve()
+        if not path.is_relative_to(root):
+            raise LatexCompilationError("A LaTeX auxiliary file is outside the work directory.")
+        if path in visited:
+            continue
+        visited.add(path)
+        content = path.read_text(encoding="utf-8", errors="replace")
+        if "\\citation{" in content:
+            return True
+        pending.extend(root / name for name in re.findall(r"\\@input\s*\{([^}]+)\}", content))
+    return False
+
+
+def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30, *, strict=False):
     import os, shutil, subprocess, traceback, rich
 
     source_pdf = os.path.join(cwd, f"{texfile_name}.pdf")
@@ -189,6 +213,9 @@ def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30):
     for command in commands:
         cmd_str = " ".join(command)
         try:
+            if strict and command[0] == "bibtex":
+                if not _aux_has_citations(cwd, texfile_name):
+                    continue
             result = subprocess.run(
                 command,
                 cwd=cwd,
@@ -198,6 +225,10 @@ def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30):
                 env=env,
             )
 
+            if strict and result.returncode:
+                raise LatexCompilationError(
+                    f"{command[0]} failed with exit code {result.returncode}."
+                )
             execution_logs.append(
                 {
                     "cmd": cmd_str,
@@ -208,17 +239,34 @@ def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30):
             )
 
         except subprocess.TimeoutExpired:
+            if strict:
+                raise LatexCompilationError(f"{command[0]} timed out.") from None
             execution_logs.append(
                 {"cmd": cmd_str, "error": f"TIMEOUT after {timeout}s"}
             )
+        except LatexCompilationError:
+            raise
+        except (OSError, UnicodeError) as e:
+            if strict:
+                raise LatexCompilationError(f"{command[0]} could not be run ({type(e).__name__}).") from None
+            execution_logs.append({"cmd": cmd_str, "error": str(e)})
         except Exception as e:
+            if strict:
+                raise
             execution_logs.append({"cmd": cmd_str, "error": str(e)})
 
     has_timeout = any(
         "error" in log and "TIMEOUT" in log["error"] for log in execution_logs
     )
 
-    if os.path.exists(source_pdf) and not has_timeout:
+    if strict:
+        if not os.path.exists(source_pdf):
+            raise LatexCompilationError("LaTeX did not produce a PDF.")
+        try:
+            shutil.move(source_pdf, pdf_file)
+        except OSError:
+            raise LatexCompilationError("Could not save the compiled PDF.") from None
+    elif os.path.exists(source_pdf) and not has_timeout:
         try:
             shutil.move(source_pdf, pdf_file)
         except Exception:

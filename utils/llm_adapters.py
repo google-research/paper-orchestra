@@ -335,14 +335,20 @@ def _copilot_rpc_error(data: Any) -> BackendError | None:
 
 
 async def _copilot(request: LLMRequest) -> LLMResponse:
-    if any(isinstance(item, MediaInput) for item in request.inputs):
-        raise UnsupportedCapabilityError(
-            "Copilot media input is not yet verified; no media was sent."
-        )
+    extensions = {
+        "image/png": "png", "image/jpeg": "jpg",
+        "image/gif": "gif", "image/webp": "webp",
+    }
+    if any(
+        isinstance(item, MediaInput) and item.mime_type not in extensions
+        for item in request.inputs
+    ):
+        raise UnsupportedCapabilityError("Copilot supports only raster image attachments.")
     if request.generation_options:
         raise UnsupportedCapabilityError("Copilot generation options are not supported.")
 
     from copilot import CopilotClient, JsonRpcError
+    from copilot.session import Attachment
     from copilot._generated.rpc import PermissionDecisionDeniedNoApprovalRuleAndCouldNotRequestFromUser
     from copilot.session_events import SessionErrorData
 
@@ -356,6 +362,11 @@ async def _copilot(request: LLMRequest) -> LLMResponse:
             auth = await client.get_auth_status()
             if not auth.is_authenticated:
                 raise AuthenticationError("Copilot is not authenticated.")
+            if any(isinstance(item, MediaInput) for item in request.inputs):
+                models = await client.list_models()
+                selected = next((model for model in models if model.id == request.model), None)
+                if selected and selected.capabilities.supports and selected.capabilities.supports.vision is False:
+                    raise UnsupportedCapabilityError("The selected Copilot model does not support image input.")
             options: dict[str, Any] = {
                 "model": request.model,
                 "tools": {"available_tools": []},
@@ -379,7 +390,21 @@ async def _copilot(request: LLMRequest) -> LLMResponse:
             if request.fusion_tier is not None:
                 options["github"]["capi"] = {"fusion_tier": request.fusion_tier}
             async with await client.create_session(**options) as session:
-                text = "".join(item.text for item in request.inputs if isinstance(item, TextInput))
+                parts = []
+                attachments: list[Attachment] = []
+                for item in request.inputs:
+                    if isinstance(item, TextInput):
+                        parts.append(item.text)
+                    else:
+                        name = f"input-{len(attachments) + 1}.{extensions[item.mime_type]}"
+                        attachments.append({
+                            "type": "blob",
+                            "data": base64.b64encode(item.data).decode("ascii"),
+                            "mimeType": item.mime_type,
+                            "displayName": name,
+                        })
+                        parts.append(f"\n[Attached image: {name}]\n")
+                text = "".join(parts)
                 session_error = None
 
                 def observe(event: Any) -> None:
@@ -393,7 +418,12 @@ async def _copilot(request: LLMRequest) -> LLMResponse:
 
                 unsubscribe = session.on(observe)
                 try:
-                    event = await session.send_and_wait(text, timeout=request.timeout)
+                    if attachments:
+                        event = await session.send_and_wait(
+                            text, attachments=attachments, timeout=request.timeout
+                        )
+                    else:
+                        event = await session.send_and_wait(text, timeout=request.timeout)
                 except JsonRpcError as exc:
                     classified = _copilot_rpc_error(exc.data)
                     if classified:

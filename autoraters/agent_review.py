@@ -17,6 +17,8 @@ import json
 import numpy as np
 
 from utils.gemini_utils import call_gemini_with_text_prompt
+from utils.llm_adapters import InvalidOutputError, TextInput
+from utils.workflow_config import WorkflowConfig, generate_for_agent
 
 # --- AGENTREVIEW SPECIFIC CONSTANTS (From role_descriptions.py) ---
 
@@ -116,6 +118,7 @@ def perform_review_agentreview(
     temperature=0.75,
     reviewer_system_prompt=None,
     review_instruction_form=AGENTREVIEW_INSTRUCTIONS,
+    workflow_config: WorkflowConfig | None = None,
 ):
     print(f"Start paper reviewing using model: `{model_name}`")
     # Generate the "Best Case" AgentReview persona
@@ -134,16 +137,10 @@ Here is the paper you are asked to review:
         parsed_reviews = []
         for i in range(num_review_ensemble):
             print(f"Generating ensemble review {i + 1}/{num_review_ensemble}...")
-            response = call_gemini_with_text_prompt(
-                prompt=base_prompt,
-                model_name=model_name,
-                generation_configs={
-                    "temperature": temperature,
-                    "system_instruction": reviewer_system_prompt,
-                },
-            )
-            parsed_reviews.append(response["parsed_response"])
-        review = get_meta_review(model_name, temperature, parsed_reviews)
+            parsed_reviews.append(_generate_review(
+                base_prompt, model_name, temperature, reviewer_system_prompt, workflow_config,
+            ))
+        review = get_meta_review(model_name, temperature, parsed_reviews, workflow_config)
         if review is None:
             review = parsed_reviews[0]
         for score, limits in [
@@ -169,15 +166,9 @@ Here is the paper you are asked to review:
             if scores:
                 review[score] = int(round(np.mean(scores)))
     else:
-        response = call_gemini_with_text_prompt(
-            prompt=base_prompt,
-            model_name=model_name,
-            generation_configs={
-                "temperature": temperature,
-                "system_instruction": reviewer_system_prompt,
-            },
+        review = _generate_review(
+            base_prompt, model_name, temperature, reviewer_system_prompt, workflow_config,
         )
-        review = response["parsed_response"]
     return review
 
 
@@ -187,7 +178,29 @@ Your job is to aggregate the reviews into a single meta-review in the same forma
 You are an inclusive area chair. You tend to hear from all reviewers' opinions and combine them with your own judgments to make the final decision."""
 
 
-def get_meta_review(model, temperature, reviews):
+def _generate_review(prompt, model, temperature, system_prompt, workflow_config):
+    if workflow_config:
+        review = generate_for_agent(
+            workflow_config, "review", (TextInput(prompt),), "json",
+            system_instruction=system_prompt,
+        ).output
+        if not isinstance(review, dict) or isinstance(review.get("Overall"), bool):
+            raise InvalidOutputError("The paper review is missing a valid overall score.")
+        try:
+            score = float(review["Overall"])
+        except (KeyError, TypeError, ValueError):
+            raise InvalidOutputError("The paper review is missing a valid overall score.") from None
+        if not 1 <= score <= 10:
+            raise InvalidOutputError("The paper review has an invalid overall score.")
+        return review
+    response = call_gemini_with_text_prompt(
+        prompt=prompt, model_name=model,
+        generation_configs={"temperature": temperature, "system_instruction": system_prompt},
+    )
+    return response["parsed_response"]
+
+
+def get_meta_review(model, temperature, reviews, workflow_config=None):
     review_text = ""
     for i, r in enumerate(reviews):
         review_text += f"""
@@ -197,15 +210,8 @@ Review {i + 1}/{len(reviews)}:
 ```
 """
     base_prompt = AGENTREVIEW_INSTRUCTIONS + review_text
-    response = call_gemini_with_text_prompt(
-        prompt=base_prompt,
-        model_name=model,
-        generation_configs={
-            "temperature": temperature,
-            "system_instruction": meta_reviewer_system_prompt.format(
-                reviewer_count=len(reviews)
-            ),
-        },
+    return _generate_review(
+        base_prompt, model, temperature,
+        meta_reviewer_system_prompt.format(reviewer_count=len(reviews)),
+        workflow_config,
     )
-    meta_review = response["parsed_response"]
-    return meta_review
