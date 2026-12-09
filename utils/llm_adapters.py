@@ -148,22 +148,30 @@ def _parse(text: str, mode: OutputMode) -> Any:
         return text
     if mode == "json":
         try:
-            return json.loads(text)
+            parsed = json.loads(text)
         except json.JSONDecodeError:
             parsed = parse_gemini_json_results(text)
             if parsed is None:
                 raise InvalidOutputError("The provider returned invalid JSON.") from None
-            return parsed
+        try:
+            json.dumps(parsed, allow_nan=False)
+        except ValueError:
+            raise InvalidOutputError("The response contains non-finite JSON numbers.") from None
+        return parsed
     latex = re.search(r"```latex\s*(.*?)\s*```", text, re.DOTALL)
     if mode == "latex":
+        if latex and not latex.group(1).strip():
+            raise InvalidOutputError("The provider returned an empty LaTeX block.")
         return latex.group(1) if latex else text
     worklog = re.search(r"```json\s*(.*?)\s*```", text, re.DOTALL)
     if not worklog or not latex or not latex.group(1).strip():
         raise InvalidOutputError("The response must include JSON and LaTeX blocks.")
     try:
-        return {"json": json.loads(worklog.group(1)), "latex": latex.group(1)}
-    except json.JSONDecodeError:
+        parsed = json.loads(worklog.group(1))
+        json.dumps(parsed, allow_nan=False)
+    except ValueError:
         raise InvalidOutputError("The response contains an invalid JSON worklog.") from None
+    return {"json": parsed, "latex": latex.group(1)}
 
 
 def _response(request: LLMRequest, text: str, **metadata: Any) -> LLMResponse:
@@ -209,6 +217,8 @@ def _gemini(request: LLMRequest) -> LLMResponse:
             result = client.models.generate_content(
                 model=request.model, contents=contents, config=config
             )
+            if not result.candidates or result.candidates[0].finish_reason != types.FinishReason.STOP:
+                raise InvalidOutputError("Gemini did not complete the response normally.")
             usage = result.usage_metadata
             return _response(
                 request, result.text, actual_model=result.model_version,
@@ -271,6 +281,8 @@ def _openai(request: LLMRequest) -> LLMResponse:
             )
             if not result.choices:
                 raise InvalidOutputError("OpenAI returned no choices.")
+            if result.choices[0].finish_reason != "stop":
+                raise InvalidOutputError("OpenAI did not complete the response normally.")
             return _response(
                 request, result.choices[0].message.content, actual_model=result.model,
                 output_tokens=result.usage.completion_tokens if result.usage else None,
@@ -293,6 +305,35 @@ def _openai(request: LLMRequest) -> LLMResponse:
     raise ProviderError("OpenAI request attempts exhausted.")
 
 
+def _copilot_error(status: int | None, *codes: str | None) -> BackendError | None:
+    if status in (401, 403) or any(code in ("unauthorized", "access_denied") for code in codes):
+        return AuthenticationError("Copilot authentication or access failed.")
+    if status == 404 or any(
+        code in ("model_not_found", "unknown_model", "model_unavailable") for code in codes
+    ):
+        return ConfigurationError("The Copilot model or requested resource was not found.")
+    if status == 402 or any(code in ("insufficient_quota", "quota_exceeded") for code in codes):
+        return ProviderError("Copilot billing or quota limits prevented the request.")
+    if status == 429 or any(code in ("rate_limited", "rate_limit_exceeded") for code in codes):
+        return ProviderError("Copilot rate limit exceeded; retry later.")
+    if status is not None and 400 <= status <= 599:
+        return ProviderError(f"Copilot request failed (HTTP {status}).")
+    return None
+
+
+def _copilot_rpc_error(data: Any) -> BackendError | None:
+    if not isinstance(data, dict):
+        return None
+    status = data.get("statusCode")
+    code = data.get("errorCode")
+    provider_code = data.get("providerErrorCode")
+    return _copilot_error(
+        status if type(status) is int else None,
+        code if isinstance(code, str) else None,
+        provider_code if isinstance(provider_code, str) else None,
+    )
+
+
 async def _copilot(request: LLMRequest) -> LLMResponse:
     if any(isinstance(item, MediaInput) for item in request.inputs):
         raise UnsupportedCapabilityError(
@@ -301,8 +342,9 @@ async def _copilot(request: LLMRequest) -> LLMResponse:
     if request.generation_options:
         raise UnsupportedCapabilityError("Copilot generation options are not supported.")
 
-    from copilot import CopilotClient
+    from copilot import CopilotClient, JsonRpcError
     from copilot._generated.rpc import PermissionDecisionDeniedNoApprovalRuleAndCouldNotRequestFromUser
+    from copilot.session_events import SessionErrorData
 
     async def deny_permission(_request: Any, _invocation: Any) -> Any:
         return PermissionDecisionDeniedNoApprovalRuleAndCouldNotRequestFromUser()
@@ -338,7 +380,33 @@ async def _copilot(request: LLMRequest) -> LLMResponse:
                 options["github"]["capi"] = {"fusion_tier": request.fusion_tier}
             async with await client.create_session(**options) as session:
                 text = "".join(item.text for item in request.inputs if isinstance(item, TextInput))
-                event = await session.send_and_wait(text, timeout=request.timeout)
+                session_error = None
+
+                def observe(event: Any) -> None:
+                    nonlocal session_error
+                    if not event.agent_id and isinstance(event.data, SessionErrorData):
+                        session_error = _copilot_error(
+                            event.data.status_code,
+                            event.data.error_code,
+                            event.data.provider_error_code,
+                        )
+
+                unsubscribe = session.on(observe)
+                try:
+                    event = await session.send_and_wait(text, timeout=request.timeout)
+                except JsonRpcError as exc:
+                    classified = _copilot_rpc_error(exc.data)
+                    if classified:
+                        raise classified from None
+                    if session_error:
+                        raise session_error from None
+                    raise
+                except Exception:
+                    if session_error:
+                        raise session_error from None
+                    raise
+                finally:
+                    unsubscribe()
                 if event is None or not hasattr(event.data, "content"):
                     raise InvalidOutputError("Copilot returned no assistant message.")
                 data = event.data
@@ -360,6 +428,14 @@ async def _copilot(request: LLMRequest) -> LLMResponse:
             await asyncio.sleep(min(2 ** attempt, 8))
         except BackendError:
             raise
+        except JsonRpcError as exc:
+            classified = _copilot_rpc_error(exc.data)
+            if classified:
+                raise classified from None
+            raise ProviderError(
+                "Copilot request failed (JsonRpcError). "
+                "Check runtime, model availability and permissions."
+            ) from None
         except Exception as exc:
             raise ProviderError(
                 f"Copilot request failed ({type(exc).__name__}). "

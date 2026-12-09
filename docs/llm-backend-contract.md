@@ -57,11 +57,19 @@ The following defines observable requirements, not a prescribed class layout:
    requested mode. Include provider, requested model/routing mode, and actual
    models or usage metadata only when the provider exposes them. Do not require
    a provider to invent unavailable metadata.
-3. **Selection:** resolve an agent override, then stage override, then run
-   default, then documented provider default. Explicit provider selection wins
-   over model-name inference. Keep existing CLI behavior for invocations that
-   do not select a provider, until a separately documented migration changes
-   it. Copilot Fusion is a Copilot routing choice, not another provider.
+3. **Selection:** a planned `LLM_PROVIDER` setting in the project-root `.env`
+   sets the writing provider; an existing process environment value overrides
+   `.env`, and an explicit `--llm_provider` CLI option overrides both for that
+   run. Reject invalid explicit values without falling back. When no provider
+   is selected, keep existing CLI behavior and legacy model-name routing until
+   a separately documented migration changes it.
+
+   Select models independently: resolve an agent override, then stage override,
+   then run default, then the documented provider default. Explicit model flags
+   remain overrides, but implicit Gemini CLI defaults are not user-selected
+   models for an explicitly selected non-Gemini provider. If that provider has
+   no documented default, require an explicit model. Copilot Fusion is a
+   Copilot routing choice, not another provider.
 4. **Capabilities:** represent text, structured output, image input, PDF input,
    search, and image generation separately. Validate the selected provider and
    model or routing mode before a stage runs where possible. If capability
@@ -90,6 +98,11 @@ cleanup. Later migration work must additionally test:
 
 - Provider selection independent of model name, model precedence, legacy
   defaults, Copilot Fusion tiers, and unknown or unavailable models.
+- CLI provider override versus process environment and project `.env`;
+  absent and invalid provider settings; explicit versus implicit model flags;
+  both pipeline variants and frontend-launched runs.
+- Independent literature-search configuration, including legacy Gemini search
+  and Copilot runs with no Gemini credentials or network calls.
 - Exact system instruction, ordered text/media content, response format,
   parsing and validation, including malformed or incomplete responses.
 - Missing search, PDF, image input or image generation capabilities; no silent
@@ -128,16 +141,22 @@ Copilot currently accepts text only. Search, image generation, and Copilot media
 are not implemented by this adapter and must not be inferred from a model name
 or from Fusion. Existing Gemini search and plotting code remain unchanged.
 
-Output modes are `text`, `json`, `latex`, and `json_latex`. JSON must parse;
+Output modes are `text`, `json`, `latex`, and `json_latex`. JSON must parse
+and cannot contain non-finite numbers;
 `json_latex` requires both fenced blocks and returns a dictionary with `json`
-and `latex` keys. LaTeX accepts a fenced block or plain text, matching the
-existing parser. JSON output must be requested in the prompt; it is validated
+and `latex` keys. LaTeX accepts a nonempty fenced block or plain text. Gemini
+and OpenAI responses that do not finish normally are rejected as incomplete.
+JSON output must be requested in the prompt; it is validated
 after generation, not guaranteed by a provider schema. Provider-specific
 generation options are supported for Gemini and OpenAI, except tools and
 transport overrides; Copilot generation options are rejected.
 
 Failures raise `BackendError` subclasses for configuration, unsupported
 capabilities, authentication, provider failures/timeouts, or invalid output.
+For Copilot, recognized structured status and error codes distinguish model,
+access, quota, and rate-limit failures without including provider error text.
+Other Copilot failures remain generic when the SDK does not expose a recognized
+structured classification.
 The adapters do not fall back to another provider. `max_attempts` defaults to
 one; transient provider errors may be retried up to the requested bound, and
 `timeout` applies per attempt. Synchronous callers inside an event loop must

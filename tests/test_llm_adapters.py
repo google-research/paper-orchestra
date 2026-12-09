@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import openai
-from google.genai import errors
+from google.genai import errors, types
 
 from utils import llm_adapters as llm
 
@@ -37,6 +37,7 @@ class ProviderAdapterTests(unittest.TestCase):
         response = SimpleNamespace(
             text='```json\n{"ok": true,}\n```', model_version="actual",
             usage_metadata=SimpleNamespace(candidates_token_count=12),
+            candidates=[SimpleNamespace(finish_reason=types.FinishReason.STOP)],
         )
         client = Mock()
         client.models.generate_content.return_value = response
@@ -65,7 +66,8 @@ class ProviderAdapterTests(unittest.TestCase):
         client = Mock()
         client.with_options.return_value = client
         client.chat.completions.create.return_value = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="answer"))],
+            choices=[SimpleNamespace(message=SimpleNamespace(content="answer"),
+                                     finish_reason="stop")],
             model="served-model", usage=SimpleNamespace(completion_tokens=4),
         )
         req = request(
@@ -120,6 +122,47 @@ class ProviderAdapterTests(unittest.TestCase):
         with self.assertRaises(llm.ConfigurationError):
             llm.generate(request(timeout=float("nan")))
 
+    def test_incomplete_provider_responses_are_rejected(self):
+        gemini = Mock()
+        with patch.object(llm, "get_genai_client", return_value=gemini):
+            for reason in (types.FinishReason.MAX_TOKENS, types.FinishReason.SAFETY, None):
+                with self.subTest(provider="gemini", reason=reason):
+                    gemini.models.generate_content.return_value = types.GenerateContentResponse(
+                        candidates=[types.Candidate(
+                            content=types.Content(parts=[types.Part(text="partial")], role="model"),
+                            finish_reason=reason,
+                        )],
+                    )
+                    with self.assertRaises(llm.InvalidOutputError):
+                        llm.generate(request())
+
+        client = Mock()
+        client.with_options.return_value = client
+        with patch.object(llm, "get_openai_client", return_value=client):
+            for reason in ("length", "content_filter", "tool_calls"):
+                with self.subTest(provider="openai", reason=reason):
+                    client.chat.completions.create.return_value = SimpleNamespace(
+                        choices=[SimpleNamespace(
+                            message=SimpleNamespace(content="partial"), finish_reason=reason
+                        )], model="test", usage=None,
+                    )
+                    with self.assertRaises(llm.InvalidOutputError):
+                        llm.generate(request("openai"))
+
+    def test_empty_latex_and_nonfinite_json_are_rejected(self):
+        with self.assertRaises(llm.InvalidOutputError):
+            llm._parse("```latex\n   \n```", "latex")
+        for value in ("NaN", "Infinity", "-Infinity", "1e999"):
+            for mode, response in (
+                ("json", value),
+                ("json", f'```json\n{{"value": {value},}}\n```'),
+                ("json_latex", f'```json\n{{"value": {value}}}\n```\n```latex\nX\n```'),
+            ):
+                with self.subTest(value=value, mode=mode, response=response):
+                    with self.assertRaises(llm.InvalidOutputError):
+                        llm._parse(response, mode)
+        self.assertEqual(llm._parse('{"value": "NaN"}', "json"), {"value": "NaN"})
+
     def test_openai_connection_retry_exhaustion_and_no_provider_switch(self):
         client = Mock()
         client.with_options.return_value = client
@@ -148,6 +191,7 @@ class CopilotAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.client.__aenter__.return_value = self.client
         self.client.get_auth_status.return_value = SimpleNamespace(is_authenticated=True)
         self.session = AsyncMock()
+        self.session.on = Mock(return_value=Mock())
         self.session.__aenter__.return_value = self.session
         self.client.create_session.return_value = self.session
         self.session.send_and_wait.return_value = SimpleNamespace(
@@ -222,6 +266,57 @@ class CopilotAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.__aexit__.await_count, 2)
         self.assertEqual(self.client.stop.await_count, 2)
 
+    async def test_structured_copilot_errors_are_distinguishable_and_private(self):
+        from copilot import JsonRpcError
+
+        for data, error_type, message in (
+            ({"statusCode": 404}, llm.ConfigurationError, "not found"),
+            ({"errorCode": "model_not_found"}, llm.ConfigurationError, "not found"),
+            ({"statusCode": 402}, llm.ProviderError, "quota"),
+            ({"errorCode": "error", "providerErrorCode": "insufficient_quota"},
+             llm.ProviderError, "quota"),
+            ({"errorCode": "rate_limited"}, llm.ProviderError, "rate limit"),
+            ({"statusCode": 403}, llm.AuthenticationError, "access"),
+        ):
+            with self.subTest(data=data):
+                self.session.send_and_wait.side_effect = JsonRpcError(
+                    -32000, "private research prompt", data=data
+                )
+                with self.assertRaises(error_type) as caught:
+                    await llm.generate_async(request("copilot"))
+                self.assertIn(message, str(caught.exception).lower())
+                self.assertNotIn("private research prompt", str(caught.exception))
+
+    async def test_legacy_copilot_session_error_is_classified_from_event(self):
+        from copilot.session_events import SessionErrorData
+
+        async def fail(*args, **kwargs):
+            handler = self.session.on.call_args.args[0]
+            handler(SimpleNamespace(
+                agent_id=None,
+                data=SessionErrorData(error_type="error", message="private prompt",
+                                      status_code=429),
+            ))
+            raise Exception("Session error: private prompt")
+
+        self.session.send_and_wait.side_effect = fail
+        with self.assertRaises(llm.ProviderError) as caught:
+            await llm.generate_async(request("copilot"))
+        self.assertIn("rate limit", str(caught.exception).lower())
+        self.assertNotIn("private prompt", str(caught.exception))
+        self.session.on.return_value.assert_called_once()
+
+    async def test_copilot_session_creation_error_is_classified(self):
+        from copilot import JsonRpcError
+
+        self.client.create_session.side_effect = JsonRpcError(
+            -32000, "private prompt", data={"errorCode": "model_not_found"}
+        )
+        with self.assertRaisesRegex(llm.ConfigurationError, "not found") as caught:
+            await llm.generate_async(request("copilot"))
+        self.assertNotIn("private prompt", str(caught.exception))
+        self.client.stop.assert_awaited_once()
+
     async def test_client_is_stopped_when_startup_fails(self):
         self.client.start.side_effect = RuntimeError("startup failure")
         with self.assertRaises(llm.ProviderError):
@@ -241,6 +336,7 @@ class CopilotAdapterTests(unittest.IsolatedAsyncioTestCase):
         second_client = AsyncMock()
         second_client.get_auth_status.return_value = SimpleNamespace(is_authenticated=True)
         second_session = AsyncMock()
+        second_session.on = Mock(return_value=Mock())
         second_session.__aenter__.return_value = second_session
         second_client.create_session.return_value = second_session
         second_session.send_and_wait.return_value = SimpleNamespace(
