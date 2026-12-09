@@ -7,6 +7,11 @@ PaperOrchestra is a multi-agent framework for automated AI research paper writin
 
 Acting like an orchestrated team of specialized agents, it handles outline generation, literature review, section writing, content refinement, and optional plotting. Individual unresolved citations produce a visibly marked incomplete draft rather than stopping the paper.
 
+For an existing publication, a separate assessment workflow accepts a PDF and
+produces page-grounded observations, related literature, and a proposed research
+extension roadmap. This text-first workflow supports optional local OCR; it
+does not automatically turn a conference paper into a journal manuscript.
+
 <div align="center">
   <img src="assets/overview.png" alt="PaperOrchestra Overview" width="90%"/>
 </div>
@@ -17,6 +22,7 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
 - **Configurable Writing Providers**: Select Gemini, OpenAI, or GitHub Copilot, including Copilot Fusion and per-agent model overrides.
 - **Independent Literature Discovery**: Search with OpenAlex, Semantic Scholar, or Gemini Google Search; writing-provider selection does not imply search capability.
 - **Repairable Citations and Search Reuse**: Report unresolved hints, accept user-verified local citation metadata, and persist successful lookups across runs.
+- **Existing-Paper Assessment**: Assess a supplied PDF with page-grounded observations, optional local OCR, related literature, and a proposed extension roadmap; see the [assessment guide](docs/paper-assessment.md).
 - **Visuals Generation**: Gemini plotting can generate plots and conceptual diagrams; non-plotting workflows can use supplied figures.
 - **LaTeX Automation**: Generates manuscripts using target conference templates, compiles PDFs, and visibly marks drafts with unresolved citations.
 
@@ -57,7 +63,13 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
 
 3.  **PDF Compilation**: Install local `pdflatex` and `bibtex` executables and
     the LaTeX packages required by the chosen template. Python dependencies
-    alone do not provide a complete LaTeX installation.
+    alone do not provide a complete LaTeX installation. These tools are needed
+    for paper generation, not existing-paper assessment.
+
+4.  **Optional Assessment OCR**: Embedded-text PDFs need no OCR installation.
+    To enable `--ocr auto` for assessment, install local Tesseract and its English
+    language data; see [OCR setup and limitations](docs/paper-assessment.md#optional-ocr-and-coverage-limits).
+    No hosted OCR service or additional Python package is required.
 
 ## Dataset
 
@@ -66,7 +78,42 @@ Once available, you should download the dataset and place it under the `datasets
 
 ## Usage
 
-You can run the paper generation pipeline using the provided bash script or directly via the Python CLI.
+Choose the workflow that matches your input:
+
+| Goal | Entry point | Required research input | Output |
+| --- | --- | --- | --- |
+| Write a new paper draft | [Writing CLI](paper_writing_cli.py) | Ideas, experimental log, LaTeX template | LaTeX and compiled draft PDF |
+| Assess an existing paper | [Assessment CLI](paper_assessment_cli.py) | Source PDF | Assessment report, evidence artifacts, proposed extension roadmap |
+
+### Assessing an existing paper
+
+```bash
+python paper_assessment_cli.py \
+  --paper_pdf /research/source/conference_paper.pdf \
+  --output_dir /research/assessment/run_001 \
+  --llm_provider copilot \
+  --llm_model fusion \
+  --literature_search openalex
+```
+
+Use a **new output directory** for every run. OCR is off by default; add
+`--ocr auto` for opt-in local text recovery. Optional inputs include
+`--research_context`, `--publication_date`, and `--journal_guidelines`.
+No LaTeX template or experimental log is required.
+
+Read `assessment_report.md` alongside `run_status.json` and the structured
+evidence artifacts. Exit `0` means complete within the documented text-first
+scope, `2` means a partial report (or invalid argument syntax), and `1` means a
+workflow failure. Prior artifacts are retained after later-stage failures.
+Assessment is chunk-scoped, uses abstract-only literature evidence, and requires
+human verification of scientific conclusions and visual content.
+
+See the [assessment guide](docs/paper-assessment.md) for all options, outputs,
+OCR setup, data handling, and troubleshooting. The Streamlit UI still launches
+the writing workflow only.
+
+The following bash-script example, writing arguments, and draft outputs describe
+paper generation, not assessment.
 
 ### Using the Bash Script
 ```bash
@@ -226,10 +273,16 @@ same provider. The original hint is still used to verify the selected result;
 unresolved citations are logged as errors and omitted from the bibliography.
 Rate-limited requests are retried with bounded delays; unsuccessful discovery
 service requests still fail visibly without switching providers. This selection
-applies to the paper-writing workflow, not the standalone citation evaluator.
+applies to the paper-writing workflow and the separate assessment workflow,
+not the standalone citation evaluator. The writing-specific relevance selection
+and targeted-query repair described above are not assessment behavior; see the
+[assessment discovery contract](docs/paper-assessment.md#models-discovery-and-dates).
 Provider selection never automatically falls back to another search service.
 
 ### Unresolved citations and local repair
+
+This local-manifest repair mechanism applies to paper writing. Assessment
+records its own citation misses but does not ingest `local_citations.json`.
 
 A missing citation match or unverifiable abstract no longer stops paper writing.
 The workflow logs an `ERROR` with a stable citation ID and writes
@@ -285,18 +338,24 @@ abstract enrichment are saved immediately in the project-local
 matching provider/request results, but reapply cutoff filtering and model
 selection. Failed requests and model relevance judgments are not cached.
 Gemini Google Search combines retrieval with model candidate selection, so that
-step runs again; its Semantic Scholar enrichment responses can still be reused.
+step runs again in paper writing; its Semantic Scholar enrichment responses can still be reused.
 Enrichment requires an exact normalized title and matching year, rather than a
 fuzzy title substitution. Ambiguous identities become unresolved citations.
 This is response reuse, not a workflow checkpoint/resume mechanism.
 
 Use `--refresh_literature_cache` to bypass saved responses and replace them with
 fresh successes, or `--clear_literature_cache` to delete saved response entries
-before a run. Corrupt entries fail explicitly; refresh or clear them to recover.
+before a writing run. Assessment also supports refresh and caches its Google
+title candidates, but does not offer the clear flag; see its
+[cache behavior](docs/paper-assessment.md#models-discovery-and-dates).
+Corrupt entries fail explicitly; refresh or clear them to recover.
 The cache is gitignored but contains potentially sensitive titles and abstracts.
 Do not share it. No API credentials are stored in cache keys or payloads.
 
 ### Figures and compiled PDFs
+
+This section describes paper generation; assessment instead sends extracted text
+and uses local OCR only when enabled.
 
 The configured non-plotting workflow sends figures as images. For Copilot and
 OpenAI, PDF pages are rendered into PNG images for refinement: their visual
@@ -415,10 +474,19 @@ This is an agent workflow, not a Git hook or CI check.
 
 ## Project Structure
 
-*   `autoraters/`: Contains scripts for automated evaluation.
-*   `methods/`: Core logic for agents and pipeline execution.
-*   `templates/`: LaTeX templates for target conferences, you can add your own template by creating a new subfolder under this directory.
-*   `utils/`: Utility functions for API calls, PDF handling, etc.
+*   [paper_writing_cli.py](paper_writing_cli.py): Existing draft-generation entry point.
+*   [paper_assessment_cli.py](paper_assessment_cli.py): Existing-publication assessment entry point.
+*   [methods/](methods/): Separate writing and assessment orchestrators, with agents in `agents/` and corresponding instructions in `prompts/`.
+*   [methods/paper_assessor.py](methods/paper_assessor.py): Assessment stages, artifact persistence, status tracking, and deterministic report rendering.
+*   [utils/document_ingestion.py](utils/document_ingestion.py): Page-preserving extraction and optional local OCR; independent of the existing writing PDF loader.
+*   [utils/](utils/): Shared model routing, scholarly search, literature caching, and PDF utilities.
+*   [autoraters/](autoraters/): Standalone evaluation scripts; distinct from the source-assessment agents.
+*   [frontend/](frontend/): Streamlit interface for paper generation.
+*   [templates/](templates/): LaTeX templates for target conferences.
+*   [tests/](tests/): Offline regression tests, including assessment and OCR failure cases.
+
+For assessment stage ownership and model roles, see the
+[workflow architecture](docs/paper-assessment.md#workflow-and-implementation).
 
 ## Citation
 

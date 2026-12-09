@@ -1,6 +1,8 @@
 # Copilot Instructions
 
-PaperOrchestra: multi-agent pipeline that turns raw research materials (idea + experimental log) into a compiled LaTeX paper/PDF. Offline baseline tests use Python's `unittest`; no linter is configured.
+PaperOrchestra: separate workflows for research-material-to-paper generation and
+existing-PDF assessment/extension planning. Offline tests use Python's `unittest`;
+no linter is configured.
 
 ## Work tracking
 
@@ -57,6 +59,8 @@ pip install -r requirements.txt
 
 python paper_writing_cli.py --raw_materials_dir <dir> --latex_template_dir templates/cvpr2025 \
   --output_dir ./paper_output_x --use_plotting true      # or ./paper_writing_cli.sh
+python paper_assessment_cli.py --paper_pdf <paper.pdf> --output_dir <new-run-dir> \
+  --llm_provider copilot --llm_model fusion --literature_search openalex
 streamlit run frontend/app.py                            # demo UI (spawns paper_writing_cli.py as a subprocess)
 python -m unittest discover -s tests -v                 # offline baseline tests
 python -m unittest tests.test_pipeline_baseline -v      # one test module
@@ -64,8 +68,8 @@ python -m unittest tests.test_pipeline_baseline.<Class>.<test_name>   # single t
 ```
 
 - API keys come from a root `.env` (`GEMINI_API_KEY` or `VERTEX_AI_PROJECT`/`VERTEX_AI_LOCATION`, `OPENAI_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`). `.env`, `datasets/`, `paper_output*`, `*.log` are gitignored.
-- The final PDF needs a local `pdflatex` + `bibtex` (see `utils/pdf_utils.py`).
-- Running the pipeline needs live LLM/Semantic Scholar calls; there is no way to validate end-to-end offline.
+- Writing a compiled PDF needs local `pdflatex` + `bibtex` (see `utils/pdf_utils.py`); assessment needs neither.
+- Live workflows need configured model/search access. Offline fixtures verify workflow contracts, not live access or scientific quality.
 
 ## Architecture
 
@@ -79,6 +83,14 @@ Pipeline steps (each is a class in `methods/agents/`, with its prompts in the sa
 4. `ContentRefinementAgent` (reflection loop, `max_reflections=3`) → compiled PDF, copied to `<output_dir>/final_paper.pdf`
 
 The whole pipeline retries up to 3 times on any exception. Working layout under `output_dir`: `raw_materials/` (copied input; `figures/` with `info.json` is copied into `latex_writeup/figures`) and `latex_writeup/` (copy of the template dir, wiped on each run).
+
+Assessment uses `paper_assessment_cli.py` -> `methods/paper_assessor.py`, separate
+from both writers and the conference-scored evaluator. For changes to assessment,
+OCR, roadmap generation, or report status, read
+[the assessment guide](../docs/paper-assessment.md). It defines stage ownership,
+the `review`/`literature` model roles, optional local English OCR, fresh-directory
+and partial-artifact behavior, and the focused test command. Keep assessment
+prompts separate from draft-refinement instructions.
 
 Other pieces:
 - `templates/<conf>/` must contain `template.tex` and `guidelines.md` (both asserted at runtime); add a conference by adding a folder.

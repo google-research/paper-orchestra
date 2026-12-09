@@ -6,6 +6,9 @@ The adapter API is wired into the core workflow when a provider, search backend,
 agent-model override, or explicit model-request timeout is selected.
 Configured plotting and standalone evaluators also use the adapter interfaces;
 legacy calls without configuration retain their existing paths.
+The [assessment workflow](paper-assessment.md) uses configured model routing for
+source assessment, search-query generation, and extension planning; its separate
+output contract is summarized below.
 
 ## Configured workflow
 
@@ -26,6 +29,9 @@ after any applicable bounded retries. Configured failures do not restart the
 entire paper workflow or switch providers automatically.
 
 ### Output and verification contract
+
+The following contract describes paper writing. Assessment has a
+[separate contract](#existing-paper-assessment-contract).
 
 - Successful completion produces `<output_dir>/final_paper.pdf`. Citation
   status is recorded separately in
@@ -56,6 +62,34 @@ undefined-citation warnings. Seven unique unresolved hints were retained across
 one-sample verification, not certification of paper quality or optional paths.
 See the [live verification snapshot](../README.md#live-verification-snapshot-2026-12-09)
 for configuration and limits.
+
+## Existing-paper assessment contract
+
+The [assessment CLI](../paper_assessment_cli.py) calls
+[assess_paper](../methods/paper_assessor.py) with `WorkflowConfig`.
+Source assessment and roadmap generation use the `review` role; query generation
+uses `literature`. These calls use the configured text/JSON adapter path even
+without an explicit provider, retaining model-name routing in that case.
+Google discovery separately uses the existing unified Gemini Google Search
+wrapper, not a search capability inferred from the synthesis provider.
+
+The source-assessment schema validates page-local quotations and inference
+qualifiers rather than inheriting the evaluator's required `Overall` conference
+score. Model inputs are extracted text and supplied context, not native PDFs or
+rendered page images; opt-in OCR is local.
+
+The workflow emits assessment/literature/roadmap JSON, a readable report, and
+stage status rather than LaTeX or `final_paper.pdf`. Individual evidence misses
+and limited coverage produce explicit partial status; model/service/schema
+failures remain errors and retain earlier artifacts. Existing output directories
+are rejected, so retained artifacts are not a checkpoint/resume mechanism.
+
+Assessment reuses scholarly-response caching and also caches Google title
+candidates by query and cutoff; source-review and roadmap judgments are not
+cached. It does not consume the writing workflow's local citation-repair
+manifest. See the [assessment guide](paper-assessment.md) for precise outputs,
+exit codes, cache controls, and coverage limits. The paper-writing live
+verification snapshot above does not establish live assessment quality.
 
 ## Legacy provider call inventory (historical)
 
