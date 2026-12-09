@@ -326,6 +326,27 @@ class OptionalEvaluatorTests(unittest.TestCase):
             )
         self.assertEqual(evaluate.call_count, 2)
 
+    def test_citation_batch_falls_back_to_the_actual_dataset_paper_id(self):
+        for conference in ("cvpr2025", "iclr2025"):
+            with self.subTest(conference=conference):
+                project = self.root / conference
+                paper_id = "paper-123"
+                paper = project / paper_id
+                paper.mkdir(parents=True)
+                (paper / "final.pdf").write_bytes(self.pdf1.read_bytes())
+                original = self.root / "datasets" / conference / "papers" / paper_id / f"{paper_id}.pdf"
+                original.parent.mkdir(parents=True)
+                original.write_bytes(self.pdf2.read_bytes())
+                with patch.object(citation_f1, "DATASET_DIR", str(self.root / "datasets")), \
+                     patch.object(citation_f1, "get_citation_f1_metrics", return_value={}) as evaluate, \
+                     patch.object(citation_f1, "analyze_citation_metrics"), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    results = citation_f1.review_citation_f1_batch(
+                        str(project), gen_paper_rel_path="final.pdf", workflow_config=self.config,
+                    )
+                self.assertEqual(Path(evaluate.call_args.kwargs["original_pdf"]), original)
+                self.assertEqual(Path(results[paper_id]["real_pdf_path"]), original)
+
     @staticmethod
     def valid_comparison(kind, winner="tie"):
         keys = (("paper_1_analysis", "paper_2_analysis") if kind == "literature"

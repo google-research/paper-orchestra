@@ -8,6 +8,47 @@ PaperOrchestra: multi-agent pipeline that turns raw research materials (idea + e
 - For a multi-step plan, track each implementation step in a separate GitHub issue and link related issues and dependencies.
 - Prefer the `gh` CLI for GitHub issue operations.
 
+## After implementation: mandatory OCR review
+
+After implementing a task, including code, tests, configuration, or documentation,
+automatically perform this Copilot-led review before reporting completion.
+Run it even when no commit was requested; no separate review request is needed.
+
+1. Identify all changes belonging to the task, including staged, unstaged, and
+   untracked files, and run the relevant validation. Preserve unrelated work and
+   the existing staging state. Respect user exclusions and report any resulting
+   coverage limits.
+2. Invoke the `open-code-review-delegate` skill in workspace mode and follow
+   its preview, rule, diff, and coverage steps for every intended file.
+   Workspace mode includes unrelated changes too; exclude those paths rather
+   than expanding the task. Review the current working-tree content, not just
+   the staged diff. For intended text files excluded solely by OCR defaults
+   (`unsupported_ext` or `default_path`, such as Markdown or tests), resolve
+   their OCR rules and perform a supplemental host review of their diffs and
+   context. Report that review separately from OCR coverage; respect all user
+   and policy exclusions.
+3. Fix every verified, actionable finding in scope, regardless of severity,
+   and rerun the relevant validation. Repeat OCR on the updated task changes
+   until no actionable findings remain. Evaluate findings against the actual
+   requirements; record why any reported finding needs no change.
+4. Account for every intended file and report review coverage, exclusions,
+   findings fixed, and validation results. If a finding cannot be resolved,
+   an intended reviewable file was skipped, or the skill or OCR CLI is
+   unavailable, report the blocker instead of claiming completion or a clean
+   review. Identify excluded files explicitly as not OCR-reviewed.
+
+## Before committing
+
+When asked to commit, stage only the intended changes and apply the review gate
+above to the exact staged snapshot. A clean post-implementation review can be
+reused only if every intended file still matches the reviewed content and its
+staged content. If an intended staged file has additional unstaged edits or an
+untracked replacement, resolve the snapshot mismatch before committing. Repeat
+OCR and validation after any further changes. Preserve unrelated staged,
+unstaged, and untracked work; commit only after the gate passes.
+
+This is an agent workflow, not an automatic Git hook or CI enforcement.
+
 ## Run
 
 ```bash
@@ -18,6 +59,8 @@ python paper_writing_cli.py --raw_materials_dir <dir> --latex_template_dir templ
   --output_dir ./paper_output_x --use_plotting true      # or ./paper_writing_cli.sh
 streamlit run frontend/app.py                            # demo UI (spawns paper_writing_cli.py as a subprocess)
 python -m unittest discover -s tests -v                 # offline baseline tests
+python -m unittest tests.test_pipeline_baseline -v      # one test module
+python -m unittest tests.test_pipeline_baseline.<Class>.<test_name>   # single test
 ```
 
 - API keys come from a root `.env` (`GEMINI_API_KEY` or `VERTEX_AI_PROJECT`/`VERTEX_AI_LOCATION`, `OPENAI_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`). `.env`, `datasets/`, `paper_output*`, `*.log` are gitignored.
@@ -45,6 +88,7 @@ Other pieces:
 
 ## Conventions
 
+- Domain terms (e.g. citation hint, unresolved citation, citation repair) are defined in `GLOSSARY.md`; use them consistently. LLM backend design is in `docs/llm-backend-contract.md`.
 - Idea filename defaults to `idea_sparse.md` in the CLI but `idea_dense.md` in `write_single_paper`'s own default; pass `--idea_filename` explicitly when it matters. Experimental log default: `experimental_log.md`.
 - `--research_cutoff` (YYYY-MM) bounds literature search; defaults to the current month in the CLI.
 - Prompts are Python string constants in `methods/prompts/` and `autoraters/prompts/`; shared blocks such as `UNIVERSAL_NO_LEAKAGE_PROMPT` (forbids using prior knowledge of the paper or inventing author metadata) live in `utils/prompt_utils.py` and should be reused in new writing prompts.

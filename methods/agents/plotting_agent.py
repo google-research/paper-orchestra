@@ -163,10 +163,9 @@ def process_single_figure(
             print(
                 f"[{fig_plan.get('figure_id', 'Unknown')}] Critic round {round_idx + 1}: Changes needed. Re-generating based on suggestions..."
             )
-            current_description = revised_desc
             new_img = generate_figure_visuals(
                 task_name=task_name,
-                figure_description=current_description,
+                figure_description=revised_desc,
                 model_name=model_name,
                 image_model_name=image_model_name,
                 aspect_ratio=aspect_ratio,
@@ -174,7 +173,13 @@ def process_single_figure(
             )
 
             if new_img:
+                current_description = revised_desc
                 current_img = new_img
+            else:
+                print(
+                    f"[ERROR in {fig_plan.get('figure_id', 'Unknown')} Critic Round {round_idx + 1}]: "
+                    "Revised figure generation failed; keeping the previous image and description."
+                )
         except Exception as e:
             if workflow_config:
                 raise

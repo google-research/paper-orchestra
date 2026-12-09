@@ -273,6 +273,9 @@ and abstract; image-only PDFs need text extraction/OCR before use. Its full text
 is not automatically supplied to writers or treated as support for all claims.
 The research cutoff still applies: papers from the cutoff year need an exact
 publication date before the cutoff month. Invalid local manifests fail explicitly.
+Supply bibliographic text as plain text, not pre-escaped LaTeX: generated BibTeX
+escapes special characters in text fields and disambiguates keys without regard
+to capitalization.
 
 ### Reusing literature searches
 
@@ -402,6 +405,13 @@ runtime may still persist session data locally. Requests and research material
 sent through an adapter are transmitted to the selected provider; inspect the
 provider's data handling policies before sending sensitive material. Literature
 queries are also transmitted to the selected search service.
+
+## Contributor Workflow
+
+Implementation tasks finish with an automatic OCR review-and-fix loop, even when
+no commit is requested. See the [Copilot workflow instructions](.github/copilot-instructions.md)
+for the required review, validation, coverage reporting, and pre-commit gate.
+This is an agent workflow, not a Git hook or CI check.
 
 ## Project Structure
 

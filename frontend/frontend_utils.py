@@ -14,6 +14,8 @@
 
 import os
 import smtplib
+import tempfile
+from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
@@ -21,6 +23,13 @@ from email import encoders
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def create_run_directory(parent_directory: str) -> str:
+    logs_directory = os.path.join(parent_directory, "demo_logs")
+    os.makedirs(logs_directory, exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return tempfile.mkdtemp(prefix=f"paper_orchestra_run_{timestamp}_", dir=logs_directory)
 
 
 def send_notification_email(recipient_email, paper_name, attachments=None):

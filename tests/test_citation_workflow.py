@@ -24,7 +24,7 @@ from unittest.mock import patch
 import pymupdf
 
 from methods.agents.content_refinement_agent import ContentRefinementAgent
-from methods.agents.literature_review_agent import HybridLiteratureAgent
+from methods.agents.literature_review_agent import HybridLiteratureAgent, PaperData
 from utils.citation_utils import load_local_citations, mark_incomplete_draft
 from utils.literature_cache import LiteratureCache
 from utils.llm_adapters import ConfigurationError, LLMResponse, ProviderError
@@ -310,6 +310,51 @@ class CitationWorkflowTests(unittest.TestCase):
         self.assertIn(r"[citation needed: C123]", marked)
         self.assertIn(r"ViT\_B 50\% \& \{test\}", marked)
         self.assertEqual(mark_incomplete_draft(LATEX, []), LATEX)
+
+    def _compile_bibliography(self, titles, author="A Author", venue="Conference"):
+        agent = self.agent()
+        papers = [
+            PaperData(
+                citation_key=agent._generate_key([{"name": author}], 2020, title),
+                title=title, authors=[author], venue=venue, year=2020,
+                abstract="Evidence.", citation_count=0, found_in_section="Methods", reason="",
+            )
+            for title in titles
+        ]
+        bibliography = agent._generate_bibtex(papers)
+        work = self.root / "bibliography"
+        refiner = ContentRefinementAgent(
+            str(self.root / "log"), str(self.output / "citation_map.json"),
+            str(self.root / "guidelines"), work_dir=str(work), workflow_config=self.config,
+        )
+        (work / "references.bib").write_text(bibliography)
+        keys = ",".join(paper.citation_key for paper in papers)
+        (work / "paper.tex").write_text(
+            r"\documentclass{article}\begin{document}\cite{" + keys
+            + r"}\bibliographystyle{plain}\bibliography{references}\end{document}"
+        )
+        pdf = work / "paper.pdf"
+        refiner._compile_latex(str(pdf), "paper")
+        with pymupdf.open(pdf) as document:
+            text = " ".join(page.get_text() for page in document)
+        return papers, text
+
+    @unittest.skipUnless(shutil.which("pdflatex") and shutil.which("bibtex"), "LaTeX unavailable")
+    def test_plain_bibliography_metadata_with_latex_characters_compiles(self):
+        _, text = self._compile_bibliography(
+            [r"Vision & Language: 100% #1_data {study} $cost$"],
+            author="A & Author", venue="Research & Development_100%",
+        )
+        self.assertIn("100%", text)
+        self.assertIn("$cost$", text)
+
+    @unittest.skipUnless(shutil.which("pdflatex") and shutil.which("bibtex"), "LaTeX unavailable")
+    def test_case_only_citation_key_collisions_compile_with_distinct_keys(self):
+        papers, text = self._compile_bibliography(
+            ["Cross Attention for Vision", "Crossattention"],
+        )
+        self.assertEqual(len({paper.citation_key.casefold() for paper in papers}), 2)
+        self.assertIn("Crossattention", text)
 
     @unittest.skipUnless(shutil.which("pdflatex") and shutil.which("bibtex"), "LaTeX unavailable")
     def test_compilation_restores_draft_markers_after_model_omits_them(self):

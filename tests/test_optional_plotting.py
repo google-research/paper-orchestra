@@ -141,6 +141,28 @@ class OptionalPlottingTests(unittest.TestCase):
             ), ("fixed", "repair"))
         self.assertTrue(any("could not be generated" in (part.text or "") for part in call.call_args.args[0]))
 
+    def test_critic_only_replaces_description_with_a_successful_image(self):
+        plan = {"figure_id": "one", "plot_type": "plot"}
+        for config in (None, self.gemini):
+            for replacement in (None, "image-B"):
+                with self.subTest(configured=bool(config), replacement=replacement), \
+                     patch.object(plotting_agent, "retrieve_few_shot_examples", return_value=[]), \
+                     patch.object(plotting_agent, "predict_figure_content", return_value="original"), \
+                     patch.object(plotting_agent, "style_figure_content", return_value="styled"), \
+                     patch.object(plotting_agent, "generate_figure_caption", return_value="caption") as caption, \
+                     patch.object(plotting_agent, "generate_figure_visuals", side_effect=["image-A", replacement]), \
+                     patch.object(plotting_agent, "critique_and_revise_figure", return_value=("revised", "change")), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    result = plotting_agent.process_single_figure(
+                        plan, str(self.root), max_critic_rounds=1, workflow_config=config,
+                    )
+                expected_image = replacement or "image-A"
+                expected_description = "revised" if replacement else "styled"
+                self.assertEqual(result["base64_img"], expected_image)
+                self.assertEqual(result["description"], expected_description)
+                self.assertEqual(caption.call_args.kwargs["base64_image"], expected_image)
+                self.assertEqual(caption.call_args.kwargs["figure_desc"], expected_description)
+
     def test_image_generation_adapter_gates_and_uses_gemini(self):
         request = LLMRequest(provider="copilot", model="fusion", inputs=(TextInput("draw"),))
         with self.assertRaises(UnsupportedCapabilityError):

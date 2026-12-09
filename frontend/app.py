@@ -27,13 +27,12 @@ from dotenv import load_dotenv
 import subprocess
 import shutil
 import tempfile
-import datetime
 import io
 import zipfile
 from streamlit.runtime.scriptrunner import add_script_run_ctx
 import signal
 import ctypes
-from frontend_utils import send_notification_email
+from frontend_utils import create_run_directory, send_notification_email
 
 load_dotenv()
 
@@ -341,10 +340,7 @@ def handle_live_execution(
 
             base_directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             parent_directory = os.path.dirname(base_directory)
-            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            run_directory = os.path.join(
-                parent_directory, "demo_logs", f"paper_orchestra_run_{timestamp}"
-            )
+            run_directory = create_run_directory(parent_directory)
             st.session_state.run_directory = run_directory
             raw_materials_directory = os.path.join(run_directory, "raw_materials")
             figures_directory = os.path.join(raw_materials_directory, "figures")

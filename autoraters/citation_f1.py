@@ -775,11 +775,11 @@ def review_citation_f1_batch(
             if not os.path.exists(original_pdf_path):
                 if "cvpr2025" in project_folder.lower():
                     original_pdf_path = os.path.join(
-                        DATASET_DIR, "cvpr2025/papers/{paper_id}/{paper_id}.pdf"
+                        DATASET_DIR, f"cvpr2025/papers/{paper_id}/{paper_id}.pdf"
                     )
                 elif "iclr2025" in project_folder.lower():
                     original_pdf_path = os.path.join(
-                        DATASET_DIR, "iclr2025/papers/{paper_id}/{paper_id}.pdf"
+                        DATASET_DIR, f"iclr2025/papers/{paper_id}/{paper_id}.pdf"
                     )
                 else:
                     raise ValueError(f"Unknown dataset: {project_folder}")
