@@ -467,6 +467,12 @@ queries are also transmitted to the selected search service.
 
 ## Contributor Workflow
 
+For a separate research project, use the new
+[paper-orchestra-writing Copilot skill](docs/copilot-skill.md): install the
+skill into a research project, configure a shared engine installation, scaffold
+research inputs, and invoke the existing writing pipeline through Copilot.
+The CLI and Streamlit application remain available unchanged.
+
 Implementation tasks finish with an automatic OCR review-and-fix loop, even when
 no commit is requested. See the [Copilot workflow instructions](.github/copilot-instructions.md)
 for the required review, validation, coverage reporting, and pre-commit gate.

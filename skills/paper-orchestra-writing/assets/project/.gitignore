@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+build/
+runs/
+datasets/
+literature/pdfs/
+__pycache__/

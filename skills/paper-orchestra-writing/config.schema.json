@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/secure-agent-skill-config.schema.json",
+  "title": "Secure Agent Skill Configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "security"],
+  "properties": {
+    "$schema": {
+      "const": "./config.schema.json"
+    },
+    "security": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["authentication", "network", "authorization", "redaction"],
+      "properties": {
+        "authentication": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "secretEnvironmentVariables"],
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "secretEnvironmentVariables": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]*$"
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["allowedHosts", "requireTls"],
+          "properties": {
+            "allowedHosts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            },
+            "requireTls": {
+              "type": "boolean"
+            }
+          }
+        },
+        "authorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requiredScopes"],
+          "properties": {
+            "requiredScopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "redaction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["patterns"],
+          "properties": {
+            "patterns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
