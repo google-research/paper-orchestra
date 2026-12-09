@@ -26,6 +26,12 @@ from utils.pdf_utils import load_paper
 from utils.llm_backend_utils import get_llm_parser
 from utils.gemini_utils import call_gemini_with_contents
 from utils.openai_utils import call_openai_models_with_content
+from utils.llm_adapters import InvalidOutputError, TextInput
+from utils.workflow_config import (
+    WorkflowConfig, evaluation_generation_options, evaluation_model_description,
+    evaluation_model_name, generate_for_agent, provider_for_agent,
+)
+from utils.workflow_media import pdf_inputs
 from autoraters.prompts.sxs_quality_prompts import sxs_paper_quality_system_prompt
 
 # Global lock for file writing
@@ -47,7 +53,8 @@ def get_pdf_page_images_base64(pdf_path, max_pages=None):
 
 
 def rate_sxs_paper_quality(
-    paper1_path: str, paper2_path: str, model_name: str = "gemini-3.1-pro-preview"
+    paper1_path: str, paper2_path: str, model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     max_retries = 5
     cur_try = 0
@@ -55,6 +62,29 @@ def rate_sxs_paper_quality(
 
     prompt_text = "Task: Compare the overall scientific contribution, technical depth, formatting, presentation, and writing quality of these two papers side by side."
 
+    if workflow_config:
+        provider = provider_for_agent(workflow_config, "review")
+        text1 = (TextInput("Paper 1 Text:\n" + load_paper(paper1_path, min_size=100)),) if provider == "openai" else ()
+        text2 = (TextInput("Paper 2 Text:\n" + load_paper(paper2_path, min_size=100)),) if provider == "openai" else ()
+        inputs = (
+            TextInput("Paper 1:"), *text1, *pdf_inputs(paper1_path, provider),
+            TextInput("Paper 2:"), *text2, *pdf_inputs(paper2_path, provider),
+            TextInput(prompt_text),
+        )
+        rating = generate_for_agent(
+            workflow_config, "review", inputs, "json",
+            system_instruction=sxs_paper_quality_system_prompt,
+            generation_options=evaluation_generation_options(workflow_config),
+        ).output
+        if (
+            not isinstance(rating, dict)
+            or rating.get("winner") not in ("paper_1", "paper_2", "tie")
+            or any(not isinstance(rating.get(key), str) or not rating[key].strip() for key in (
+                "paper_1_holistic_analysis", "paper_2_holistic_analysis", "comparison_justification"
+            ))
+        ):
+            raise InvalidOutputError("Paper comparison is missing required analysis or a valid winner.")
+        return rating
     is_openai = (
         "gpt" in model_name.lower()
         or "o1" in model_name.lower()
@@ -157,12 +187,13 @@ def _process_and_save_single_sxs(
     model_name: str,
     exp1_name: str,
     exp2_name: str,
+    workflow_config: WorkflowConfig | None = None,
 ):
     """
     Helper function to run inside the thread. Rates SxS paper quality twice (both orders) and aggregates.
     """
-    rating1 = rate_sxs_paper_quality(paper1_path, paper2_path, model_name=model_name)
-    rating2 = rate_sxs_paper_quality(paper2_path, paper1_path, model_name=model_name)
+    rating1 = rate_sxs_paper_quality(paper1_path, paper2_path, model_name=model_name, workflow_config=workflow_config)
+    rating2 = rate_sxs_paper_quality(paper2_path, paper1_path, model_name=model_name, workflow_config=workflow_config)
 
     if not rating1 or not rating2:
         print(
@@ -244,11 +275,12 @@ def perform_sxs_paper_quality_batch(
     exp2_name: str,
     output_folder: str = "./logs/sxs_paper_quality",
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     print(f"Starting Enhanced SxS Paper Quality batch execution...", flush=True)
     print(f"Project 1: {project_folder_1} ({rel_path_1})", flush=True)
     print(f"Project 2: {project_folder_2} ({rel_path_2})", flush=True)
-    print(f"Comparing [{exp1_name}] vs [{exp2_name}] using {model_name}", flush=True)
+    print(f"Comparing [{exp1_name}] vs [{exp2_name}] using {evaluation_model_description(model_name, workflow_config)}", flush=True)
 
     os.makedirs(output_folder, exist_ok=True)
     conference = "unknown"
@@ -259,7 +291,7 @@ def perform_sxs_paper_quality_batch(
 
     output_json_path = os.path.join(
         output_folder,
-        f"sxs_paper_quality_enhanced_{model_name}_{exp1_name}_vs_{exp2_name}_{conference}.json",
+        f"sxs_paper_quality_enhanced_{evaluation_model_name(model_name, workflow_config)}_{exp1_name}_vs_{exp2_name}_{conference}.json",
     )
 
     current_results = {}
@@ -293,25 +325,33 @@ def perform_sxs_paper_quality_batch(
 
     print(f"Found {len(common_ids)} overlapping papers to evaluate.", flush=True)
 
-    max_workers = 3  # Reduced to avoid rate limits since we do 2 calls per paper
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = []
+    if workflow_config:
         for pid, p1, p2 in common_ids:
-            f = executor.submit(
-                _process_and_save_single_sxs,
-                pid,
-                p1,
-                p2,
-                output_json_path,
-                current_results,
-                model_name,
-                exp1_name,
-                exp2_name,
+            _process_and_save_single_sxs(
+                pid, p1, p2, output_json_path, current_results, model_name,
+                exp1_name, exp2_name, workflow_config,
             )
-            futures.append(f)
+    else:
+        max_workers = 3  # Reduced to avoid rate limits since we do 2 calls per paper
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = []
+            for pid, p1, p2 in common_ids:
+                f = executor.submit(
+                    _process_and_save_single_sxs,
+                    pid,
+                    p1,
+                    p2,
+                    output_json_path,
+                    current_results,
+                    model_name,
+                    exp1_name,
+                    exp2_name,
+                    workflow_config,
+                )
+                futures.append(f)
 
-        for future in as_completed(futures):
-            future.result()
+            for future in as_completed(futures):
+                future.result()
 
     wins_5pt = 0
     leaning_wins_5pt = 0

@@ -47,9 +47,9 @@ This plan does not include adapting prompts to a new research domain.
   non-plotting pipeline entry points duplicate orchestration and must remain
   consistent.
 - The initial migration added focused offline baseline tests and an explicit
-  adapter API. The core workflow now uses that API for explicit provider
-  selections; optional plotting and standalone evaluators remain future work.
-  No linter is currently configured.
+  adapter API. Core and optional workflows use that API when configured;
+  Copilot and OpenAI plotting remain unsupported and optional workflows have
+  not been live-verified. No linter is currently configured.
 
 ## Design
 

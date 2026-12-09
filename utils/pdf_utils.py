@@ -130,13 +130,20 @@ Here is the paper text:
 
 
 def extract_reference_from_pdf_text(
-    paper_text: str, model_name: str = "gemini-3.1-pro-preview"
+    paper_text: str, model_name: str = "gemini-3.1-pro-preview", workflow_config=None
 ) -> str:
     from utils.llm_backend_utils import call_llm_with_text_prompt
 
     instructions = papaer_text_to_reference_text_prompt_template.format(
         paper_text=paper_text
     )
+    if workflow_config:
+        from utils.llm_adapters import TextInput
+        from utils.workflow_config import generate_for_agent
+
+        return generate_for_agent(
+            workflow_config, "review", (TextInput(instructions),), "text"
+        ).output.strip()
     response_dict = call_llm_with_text_prompt(
         prompt=instructions,
         model_name=model_name,
@@ -147,8 +154,13 @@ def extract_reference_from_pdf_text(
 
 
 def get_paper_references_from_pdf(
-    pdf_path: str, model_name: str = "gemini-3.1-pro-preview"
+    pdf_path: str, model_name: str = "gemini-3.1-pro-preview", workflow_config=None
 ):
+    if workflow_config:
+        paper_text = load_paper(pdf_path)
+        return extract_reference_from_pdf_text(
+            paper_text, model_name=model_name, workflow_config=workflow_config
+        )
     try:
         paper_text = load_paper(pdf_path)
         reference_text = extract_reference_from_pdf_text(

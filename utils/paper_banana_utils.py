@@ -21,12 +21,17 @@ import matplotlib.pyplot as plt
 import json_repair
 from typing import Dict, Any, List, Tuple
 from google.genai import types
+from PIL import Image
 
 from utils.gemini_utils import (
     call_gemini_with_text_prompt,
     call_gemini_with_contents,
     generate_image_with_gemini,
 )
+from utils.llm_adapters import (
+    ConfigurationError, LLMRequest, MediaInput, ProviderError, TextInput, generate, generate_image,
+)
+from utils.workflow_config import WorkflowConfig
 
 cur_dir = os.path.dirname(os.path.realpath(__file__))
 PB_DIR = os.path.join(cur_dir, "../../PaperBanana")
@@ -289,7 +294,7 @@ Provide your response strictly in the following JSON format.
 # ==========================================
 
 
-def execute_plot_code_worker(code_text: str) -> str:
+def execute_plot_code_worker(code_text: str, *, safe_errors: bool = False) -> str | None:
     """
     Independent plot code execution worker:
     1. Extract code
@@ -318,12 +323,48 @@ def execute_plot_code_worker(code_text: str) -> str:
             return None
 
     except Exception as e:
-        print(f"Error executing plot code: {e}")
+        if safe_errors:
+            print(f"Error executing plot code ({type(e).__name__}).")
+        else:
+            print(f"Error executing plot code: {e}")
         return None
 
 
 def identity_parse(response: str):
     return response
+
+
+def image_media_type(data: bytes) -> str:
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            mime_type = Image.MIME.get(image.format)
+    except (OSError, ValueError):
+        raise ProviderError("Generated figure is not a valid image.") from None
+    if mime_type not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
+        raise ProviderError("Generated figure has an unsupported image format.")
+    return mime_type
+
+
+def _plot_request(contents, model_name, workflow_config, generation_configs=None):
+    if not workflow_config:
+        return call_gemini_with_contents(
+            contents=contents, model_name=model_name, result_parsing_func=identity_parse,
+            generation_configs=generation_configs or {},
+        )["parsed_response"]
+    if workflow_config.provider not in (None, "gemini"):
+        raise ConfigurationError("Plotting requires Gemini image-generation support.")
+    inputs = []
+    for part in contents:
+        if part.text is not None:
+            inputs.append(TextInput(part.text))
+        elif part.inline_data is not None:
+            inputs.append(MediaInput(part.inline_data.data, part.inline_data.mime_type))
+        else:
+            raise ConfigurationError("Unsupported plotting input.")
+    return generate(LLMRequest(
+        provider="gemini", model=model_name, inputs=tuple(inputs), output_mode="text",
+        generation_options=generation_configs or {}, max_attempts=5,
+    )).output
 
 
 # ==========================================
@@ -336,10 +377,13 @@ def retrieve_few_shot_examples(
     raw_content: str,
     description: str,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ) -> List[Dict]:
     """
     Retrieves Top-10 relevant examples from PaperBanana reference dataset.
     """
+    if workflow_config and workflow_config.provider not in (None, "gemini"):
+        raise ConfigurationError("Plotting requires Gemini image-generation support.")
     if task_name == "plot":
         system_prompt = PLOT_RETRIEVER_AGENT_SYSTEM_PROMPT
         target_labels = ["Visual Intent", "Raw Data"]
@@ -375,24 +419,32 @@ def retrieve_few_shot_examples(
 
     user_prompt += "Now, based on the Target Input and the Candidate Pool, select the Top 10 most relevant examples."
 
-    response_dict = call_gemini_with_contents(
-        contents=[
+    raw_response = _plot_request(
+        [
             types.Part.from_text(text=system_prompt),
             types.Part.from_text(text=user_prompt),
         ],
-        model_name=model_name,
-        result_parsing_func=identity_parse,
-    )
-
-    raw_response = response_dict["parsed_response"].strip()
+        model_name, workflow_config,
+    ).strip()
+    id_to_item = {item["id"]: item for item in candidate_pool}
     try:
         parsed = json_repair.loads(raw_response)
         retrieved_ids = parsed.get(output_key, [])
+        if workflow_config and (
+            not isinstance(retrieved_ids, list)
+            or any(not isinstance(ref_id, str) for ref_id in retrieved_ids)
+            or (candidate_pool and not retrieved_ids)
+            or any(ref_id not in id_to_item for ref_id in retrieved_ids)
+        ):
+            raise ProviderError("Plot retrieval returned invalid example identifiers.")
+    except ProviderError:
+        raise
     except Exception as e:
+        if workflow_config:
+            raise ProviderError("Plot retrieval returned invalid JSON.") from None
         print(f"Warning: Failed to parse retrieval result: {e}")
         retrieved_ids = []
 
-    id_to_item = {item["id"]: item for item in candidate_pool}
     examples = [id_to_item[ref_id] for ref_id in retrieved_ids if ref_id in id_to_item]
     return examples
 
@@ -404,6 +456,7 @@ def generate_figure_caption(
     figure_desc: str,
     base64_image: str = None,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ) -> str:
     """
     Generates a caption for the figure based on its final description and context.
@@ -432,7 +485,15 @@ def generate_figure_caption(
         "temperature": 0.5,
     }
 
-    if base64_image and len(base64_image) > 100:
+    if workflow_config:
+        contents = [types.Part.from_text(text=prompt)]
+        if base64_image:
+            image_data = base64.b64decode(base64_image, validate=True)
+            contents.append(types.Part.from_bytes(
+                data=image_data, mime_type=image_media_type(image_data)
+            ))
+        res = _plot_request(contents, model_name, workflow_config, generation_configs)
+    elif base64_image and len(base64_image) > 100:
         contents = [
             types.Part.from_text(text=prompt),
             types.Part.from_bytes(
@@ -455,7 +516,8 @@ def generate_figure_caption(
             check_parsed_response_not_none=True,
         )
 
-    res = response_dict.get("parsed_response", "")
+    if not workflow_config:
+        res = response_dict.get("parsed_response", "")
     if res.startswith("Caption:"):
         res = res.replace("Caption:", "").strip()
     elif res.startswith("**Caption:**"):
@@ -470,6 +532,7 @@ def predict_figure_content(
     description: str,
     examples: List[Dict],
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ) -> str:
     """
     Predicts the detailed figure description using LLM and few-shot examples.
@@ -503,12 +566,15 @@ def predict_figure_content(
         )
         if os.path.exists(image_path):
             with open(image_path, "rb") as f:
-                ref_image_base64 = base64.b64encode(f.read()).decode("utf-8")
+                image_data = f.read()
                 contents.append(
                     types.Part.from_bytes(
-                        data=base64.b64decode(ref_image_base64), mime_type="image/jpeg"
+                        data=image_data,
+                        mime_type=image_media_type(image_data) if workflow_config else "image/jpeg",
                     )
                 )
+        elif workflow_config:
+            raise ProviderError("A selected plotting example image is missing.")
 
         user_prompt = ""
 
@@ -523,12 +589,7 @@ def predict_figure_content(
 
     contents.append(types.Part.from_text(text=user_prompt))
 
-    response_dict = call_gemini_with_contents(
-        contents=contents,
-        model_name=model_name,
-        result_parsing_func=identity_parse,
-    )
-    return response_dict["parsed_response"].strip()
+    return _plot_request(contents, model_name, workflow_config).strip()
 
 
 def style_figure_content(
@@ -537,6 +598,7 @@ def style_figure_content(
     description: str,
     figure_desc: str,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ) -> str:
     """
     Refines the basic figure description into a professionally styled description.
@@ -562,15 +624,13 @@ def style_figure_content(
     user_prompt += f"{context_labels[0]}: {raw_content}\n"
     user_prompt += f"{context_labels[1]}: {description}\nYour Output:"
 
-    response_dict = call_gemini_with_contents(
-        contents=[
+    return _plot_request(
+        [
             types.Part.from_text(text=system_prompt),
             types.Part.from_text(text=user_prompt),
         ],
-        model_name=model_name,
-        result_parsing_func=identity_parse,
-    )
-    return response_dict["parsed_response"].strip()
+        model_name, workflow_config,
+    ).strip()
 
 
 def critique_and_revise_figure(
@@ -578,9 +638,10 @@ def critique_and_revise_figure(
     raw_content: str,
     description: str,
     figure_desc: str,
-    base64_image: str,
+    base64_image: str | None,
     round_idx: int,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ) -> Tuple[str, str]:
     """
     Critiques the generated figure and provides revised descriptions.
@@ -599,10 +660,12 @@ def critique_and_revise_figure(
         types.Part.from_text(text=critique_target),
     ]
 
-    if base64_image and len(base64_image) > 100:
+    if base64_image and (workflow_config or len(base64_image) > 100):
+        image_data = base64.b64decode(base64_image, validate=bool(workflow_config))
         contents.append(
             types.Part.from_bytes(
-                data=base64.b64decode(base64_image), mime_type="image/jpeg"
+                data=image_data,
+                mime_type=image_media_type(image_data) if workflow_config else "image/jpeg",
             )
         )
     else:
@@ -615,14 +678,8 @@ def critique_and_revise_figure(
     user_prompt = f"\nDetailed Description: {figure_desc}\n{context_labels[0]}: {raw_content}\n{context_labels[1]}: {description}\nYour Output:"
     contents.append(types.Part.from_text(text=user_prompt))
 
-    response_dict = call_gemini_with_contents(
-        contents=contents,
-        model_name=model_name,
-        result_parsing_func=identity_parse,
-    )
-
     cleaned_response = (
-        response_dict["parsed_response"]
+        _plot_request(contents, model_name, workflow_config)
         .replace("```json", "")
         .replace("```", "")
         .strip()
@@ -632,8 +689,16 @@ def critique_and_revise_figure(
         if not isinstance(eval_result, dict):
             eval_result = {}
     except Exception as e:
+        if workflow_config:
+            raise ProviderError("Plot critique returned invalid JSON.") from None
         eval_result = {}
 
+    if workflow_config and (
+        not isinstance(eval_result, dict)
+        or not isinstance(eval_result.get("critic_suggestions"), str)
+        or not isinstance(eval_result.get("revised_description"), str)
+    ):
+        raise ProviderError("Plot critique did not include the required fields.")
     critic_suggestions = eval_result.get("critic_suggestions", "No changes needed.")
     revised_description = eval_result.get("revised_description", "No changes needed.")
 
@@ -649,7 +714,8 @@ def generate_figure_visuals(
     model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     aspect_ratio: str = "16:9",
-) -> str:
+    workflow_config: WorkflowConfig | None = None,
+) -> str | None:
     """
     Generates the figure based on the task type.
     """
@@ -659,19 +725,27 @@ def generate_figure_visuals(
             types.Part.from_text(text=PLOT_VISUALIZER_AGENT_SYSTEM_PROMPT),
             types.Part.from_text(text=prompt_text),
         ]
-        response_dict = call_gemini_with_contents(
-            contents=contents,
-            model_name=model_name,
-            result_parsing_func=identity_parse,
+        code_text = _plot_request(contents, model_name, workflow_config)
+        base64_img = execute_plot_code_worker(
+            code_text, **({"safe_errors": True} if workflow_config else {})
         )
-        code_text = response_dict["parsed_response"]
-        base64_img = execute_plot_code_worker(code_text)
         return base64_img
     else:
         # Prompt for diagram image generation
         prompt_text = f"Render an image based on the following detailed description: {figure_description}\n Note that do not include figure titles in the image. Diagram: "
 
-        return generate_image_with_gemini(
+        if workflow_config and workflow_config.provider not in (None, "gemini"):
+            raise ConfigurationError("Diagram image generation requires Gemini.")
+        if workflow_config:
+            image = generate_image(
+                LLMRequest(
+                    provider="gemini", model=image_model_name, inputs=(TextInput(prompt_text),),
+                    system_instruction=DIAGRAM_VISUALIZER_AGENT_SYSTEM_PROMPT, max_attempts=5,
+                ),
+                aspect_ratio=aspect_ratio,
+            )
+            return base64.b64encode(image).decode("utf-8")
+        image = generate_image_with_gemini(
             model_name=image_model_name,
             prompt=prompt_text,
             aspect_ratio=aspect_ratio,
@@ -679,3 +753,4 @@ def generate_figure_visuals(
                 "system_instruction": DIAGRAM_VISUALIZER_AGENT_SYSTEM_PROMPT
             },
         )
+        return image

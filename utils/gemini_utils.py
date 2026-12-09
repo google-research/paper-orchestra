@@ -290,6 +290,7 @@ def generate_image_with_gemini(
     max_retries: int = 5,
     base_interval_sec: int = 5,
     save_path: str = None,
+    safe_errors: bool = False,
 ) -> str:
     """
     Directly calls Gemini for image generation and returns base64.
@@ -344,6 +345,8 @@ def generate_image_with_gemini(
 
                             return img_base64
         except Exception as e:
+            if safe_errors:
+                raise
             print(f"Warning: Gemini API image generation failed {e}.")
             if attempt + 1 == max_retries:
                 print(

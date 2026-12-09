@@ -29,6 +29,11 @@ from utils.pdf_utils import get_paper_references_from_pdf, load_paper
 from utils.common_utils import create_log_folder
 from utils.content_parsing_utils import extract_paper_title_from_citation
 from utils.llm_backend_utils import call_llm_with_text_prompt
+from utils.llm_adapters import InvalidOutputError, TextInput
+from utils.workflow_config import (
+    WorkflowConfig, evaluation_generation_options, evaluation_model_name, generate_for_agent,
+)
+from utils.scholar_utils import ScholarlySearchError, search_scholarly_papers
 
 from dotenv import load_dotenv  # type: ignore
 
@@ -38,7 +43,6 @@ load_dotenv(dot_file)
 DATASET_DIR = os.path.join(os.path.dirname(__file__), "../datasets")
 
 S2_API_KEY = os.getenv("SEMANTIC_SCHOLAR_API_KEY")
-print(f"Loaded S2 API Key for this project: {S2_API_KEY}")
 
 PRIORITY_PROMPT = """You are an expert academic reviewer. Read the following paper text and analyze its references.
 Your goal is to categorize the provided references into two priorities:
@@ -77,11 +81,13 @@ class ReferenceF1V1Evaluator:
         api_key: str = S2_API_KEY,
         log_folder: str = None,
         model_name: str = "gemini-3.1-pro-preview",
+        workflow_config: WorkflowConfig | None = None,
     ):
         # Semantic Scholar API endpoint
         self.S2_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
         self.headers = {"X-API-KEY": api_key} if api_key else {}
         self.model_name = model_name
+        self.workflow_config = workflow_config
 
         if not log_folder:
             log_folder = create_log_folder(prefix="citation_autorater")
@@ -102,7 +108,9 @@ class ReferenceF1V1Evaluator:
 
         # Parallel extraction of titles from citation strings
         cleaned_titles = Parallel(n_jobs=10, backend="threading")(
-            delayed(extract_paper_title_from_citation)(ref)
+            delayed(extract_paper_title_from_citation)(
+                ref, **({"workflow_config": self.workflow_config} if self.workflow_config else {})
+            )
             for ref in tqdm(cleaned_refs, desc="Extracting Titles from Text")
         )
 
@@ -113,7 +121,20 @@ class ReferenceF1V1Evaluator:
         Queries Semantic Scholar with the raw citation string to find a Unique ID (paperId).
         """
         if not paper_title:
+            if self.workflow_config:
+                raise InvalidOutputError("Citation title extraction returned an empty title.")
             return None
+
+        if self.workflow_config:
+            papers = search_scholarly_papers(
+                paper_title, limit=1, api_key=self.headers.get("X-API-KEY", "")
+            )
+            if not papers:
+                return None
+            paper = papers[0]
+            if not paper.get("paperId") or not paper.get("title"):
+                raise ScholarlySearchError("Semantic Scholar returned an incomplete paper record.")
+            return {"fetched_paper_id": paper["paperId"], "fetched_paper_title": paper["title"]}
 
         params = {"query": paper_title, "limit": 1, "fields": "paperId,title"}
 
@@ -181,6 +202,17 @@ class ReferenceF1V1Evaluator:
         prompt = PRIORITY_PROMPT.format(
             paper_text=paper_text, references_str=references_str
         )
+        if self.workflow_config:
+            priorities = generate_for_agent(
+                self.workflow_config, "review", (TextInput(prompt),), "json",
+                generation_options=evaluation_generation_options(self.workflow_config),
+            ).output
+            expected = {str(i + 1) for i in range(len(cleaned_refs))}
+            if not isinstance(priorities, dict) or set(priorities) != expected or any(
+                value not in ("P0", "P1") for value in priorities.values()
+            ):
+                raise InvalidOutputError("Citation priorities must classify every reference as P0 or P1.")
+            return priorities
         try:
             output = call_llm_with_text_prompt(
                 prompt=prompt,
@@ -367,17 +399,19 @@ def get_citation_f1_metrics(
     log_folder=None,
     gt_cache_path: str = None,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     """
     Computes priority-based citation F1. Caches Ground Truth processing to avoid redundant LLM/API calls.
     """
-    evaluator = ReferenceF1V1Evaluator(log_folder=log_folder, model_name=model_name)
+    evaluator = ReferenceF1V1Evaluator(
+        log_folder=log_folder, model_name=model_name, workflow_config=workflow_config
+    )
 
     # --- 1. Handle Ground Truth (With Caching) ---
     if not gt_cache_path:
-        gt_cache_path = (
-            os.path.splitext(original_pdf)[0] + f"_gt_citations_{model_name}.json"
-        )
+        cache_model = evaluation_model_name(model_name, workflow_config)
+        gt_cache_path = os.path.splitext(original_pdf)[0] + f"_gt_citations_{cache_model}.json"
     print(f"Using GT cache path: {gt_cache_path}")
 
     gt_data = None
@@ -387,14 +421,18 @@ def get_citation_f1_metrics(
             with open(gt_cache_path, "r") as f:
                 gt_data = json.load(f)
         except Exception as e:
+            if workflow_config:
+                raise
             print(f"Failed to load cache {gt_cache_path}, will re-process. Error: {e}")
 
     if gt_data is None:
         print(f"Processing Ground Truth PDF: {original_pdf}")
         gt_references_text = get_paper_references_from_pdf(
-            original_pdf, model_name=model_name
+            original_pdf, model_name=model_name, workflow_config=workflow_config
         )
         if gt_references_text is None:
+            if workflow_config:
+                raise InvalidOutputError("Could not extract ground-truth references.")
             print("Error: Could not extract text from GT PDF.")
             gt_references_text = ""
 
@@ -412,14 +450,18 @@ def get_citation_f1_metrics(
                 json.dump(gt_data, f, indent=4)
             print(f"Cached Ground Truth references to: {gt_cache_path}")
         except Exception as e:
+            if workflow_config:
+                raise
             print(f"Warning: Could not write GT cache file. {e}")
 
     # --- 2. Handle Generated PDF (Always Process) ---
     print(f"Processing Generated PDF: {generated_pdf}")
     gen_references_text = get_paper_references_from_pdf(
-        generated_pdf, model_name=model_name
+        generated_pdf, model_name=model_name, workflow_config=workflow_config
     )
     if gen_references_text is None:
+        if workflow_config:
+            raise InvalidOutputError("Could not extract generated-paper references.")
         print("Error: Could not extract text from Generated PDF.")
         gen_references_text = ""
 
@@ -447,6 +489,7 @@ def generate_gt_citations_batch(
     max_workers: int = 5,
     evaluator_log_folder: str = None,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     """
     Given a folder of papers (e.g., cvpr2025), iterates through its subfolders.
@@ -462,7 +505,7 @@ def generate_gt_citations_batch(
 
     evaluator_lock = Lock()
     evaluator = ReferenceF1V1Evaluator(
-        log_folder=evaluator_log_folder, model_name=model_name
+        log_folder=evaluator_log_folder, model_name=model_name, workflow_config=workflow_config
     )
 
     # Load info.json if it exists
@@ -478,6 +521,8 @@ def generate_gt_citations_batch(
                     if "paper_id" in item:
                         info_map[item["paper_id"]] = item
         except Exception as e:
+            if workflow_config:
+                raise
             print(f"Warning: Could not read {info_json_path}: {e}")
 
     info_map_lock = Lock()
@@ -490,6 +535,8 @@ def generate_gt_citations_batch(
                 progress_data = json.load(f)
                 print(f"Loaded existing progress from {progress_json_path}")
         except Exception as e:
+            if workflow_config:
+                raise
             print(f"Warning: Could not load existing progress: {e}")
 
     progress_lock = Lock()
@@ -501,6 +548,8 @@ def generate_gt_citations_batch(
                     with open(progress_json_path, "w") as f:
                         json.dump(progress_data, f, indent=4)
                 except Exception as e:
+                    if workflow_config:
+                        raise
                     print(f"Error saving progress: {e}")
 
     paper_folders = [
@@ -534,7 +583,7 @@ def generate_gt_citations_batch(
             return
 
         output_json_path = os.path.join(
-            target_subfolder, f"original_paper_gt_citations_{model_name}.json"
+            target_subfolder, f"original_paper_gt_citations_{evaluation_model_name(model_name, workflow_config)}.json"
         )
 
         gt_data = None
@@ -553,14 +602,16 @@ def generate_gt_citations_batch(
                         )
                 _save_progress()
             except Exception as e:
+                if workflow_config:
+                    raise
                 print(f"Error reading existing json {output_json_path}: {e}")
         else:
             print(f"\n[{paper_num}] Processing {pdf_path}...")
             try:
-                # Extract text (thread-safe operations)
+                # Extract references and paper text.
                 print(f"[{paper_num}] Starting get_paper_references_from_pdf...")
                 gt_references_text = get_paper_references_from_pdf(
-                    pdf_path, model_name=model_name
+                    pdf_path, model_name=model_name, workflow_config=workflow_config
                 )
                 print(f"[{paper_num}] Finished get_paper_references_from_pdf.")
 
@@ -600,6 +651,8 @@ def generate_gt_citations_batch(
                 _save_progress()
 
             except Exception as e:
+                if workflow_config:
+                    raise
                 print(f"Error processing {paper_num}: {e}")
 
         # Update info.json mapping securely
@@ -630,16 +683,20 @@ def generate_gt_citations_batch(
                     info_map[paper_num]["num_gt_citations_p0"] = p0_count
                     info_map[paper_num]["num_gt_citations_p1"] = p1_count
 
-    # Run the processing in parallel
-    print(f"Starting parallel processing with {max_workers} thread workers...")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        list(
-            tqdm(
-                executor.map(process_single_paper, paper_folders),
-                total=len(paper_folders),
-                desc="Parallel Processing Papers",
+    if workflow_config:
+        print("Starting sequential processing.")
+        for folder in tqdm(paper_folders, desc="Processing Papers"):
+            process_single_paper(folder)
+    else:
+        print(f"Starting parallel processing with {max_workers} thread workers...")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            list(
+                tqdm(
+                    executor.map(process_single_paper, paper_folders),
+                    total=len(paper_folders),
+                    desc="Parallel Processing Papers",
+                )
             )
-        )
 
     # Save info.json back out if it existed
     if os.path.exists(info_json_path) and isinstance(info_data, list):
@@ -655,6 +712,8 @@ def generate_gt_citations_batch(
                 json.dump(updated_info_data, f, indent=4)
             print(f"Successfully updated {info_json_path} with P0/P1 citation counts.")
         except Exception as e:
+            if workflow_config:
+                raise
             print(f"Error saving updated {info_json_path}: {e}")
 
 
@@ -664,10 +723,11 @@ def review_citation_f1_batch(
     gen_paper_rel_path: str = "latex_writeup/final_paper.pdf",
     max_workers: int = 5,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     all_results = {}
     all_results_dump_path = os.path.join(
-        project_folder, f"citation_f1_results_{model_name}.json"
+        project_folder, f"citation_f1_results_{evaluation_model_name(model_name, workflow_config)}.json"
     )
 
     if os.path.exists(all_results_dump_path):
@@ -731,7 +791,7 @@ def review_citation_f1_batch(
             gt_cache_path = os.path.join(
                 paper_folder,
                 "raw_materials",
-                f"original_paper_gt_citations_{model_name}.json",
+                f"original_paper_gt_citations_{evaluation_model_name(model_name, workflow_config)}.json",
             )
 
             result_metrics = get_citation_f1_metrics(
@@ -740,6 +800,7 @@ def review_citation_f1_batch(
                 log_folder=paper_log_folder,
                 gt_cache_path=gt_cache_path,
                 model_name=model_name,
+                workflow_config=workflow_config,
             )
 
             data["real_pdf_path"] = original_pdf_path
@@ -752,18 +813,25 @@ def review_citation_f1_batch(
                     json.dump(all_results, f, indent=4)
 
         except Exception as e:
+            if workflow_config:
+                raise
             print(f"Error processing paper '{paper_id}': {e}")
             return
 
-    print(f"Starting parallel review execution with {max_workers} thread workers...")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        list(
-            tqdm(
-                executor.map(process_review_paper, paper_id_list),
-                total=len(paper_id_list),
-                desc="Parallel Reviewing Papers",
+    if workflow_config:
+        print("Starting sequential review execution.")
+        for paper_id in tqdm(paper_id_list, desc="Reviewing Papers"):
+            process_review_paper(paper_id)
+    else:
+        print(f"Starting parallel review execution with {max_workers} thread workers...")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            list(
+                tqdm(
+                    executor.map(process_review_paper, paper_id_list),
+                    total=len(paper_id_list),
+                    desc="Parallel Reviewing Papers",
+                )
             )
-        )
 
     with open(all_results_dump_path, "w") as f:
         json.dump(all_results, f, indent=4)

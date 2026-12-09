@@ -22,6 +22,13 @@ from pydantic import BaseModel, Field
 from pydantic import BaseModel, Field
 
 from utils.llm_backend_utils import call_llm_with_pdf
+from utils.pdf_utils import load_paper
+from utils.llm_adapters import InvalidOutputError, TextInput
+from utils.workflow_config import (
+    WorkflowConfig, evaluation_generation_options, evaluation_model_name, generate_for_agent,
+    provider_for_agent,
+)
+from utils.workflow_media import pdf_inputs
 from autoraters.prompts.lit_review_quality_prompts import (
     lit_review_quality_system_prompt,
 )
@@ -58,7 +65,36 @@ def rate_single_paper(
     paper_pdf_path: str,
     model_name: str = "gemini-3.1-pro-preview",
     avg_citation_count: int = 58,
+    workflow_config: WorkflowConfig | None = None,
 ):
+    if workflow_config:
+        sys_instruct = lit_review_quality_system_prompt.format(
+            avg_citation_count=avg_citation_count
+        )
+        provider = provider_for_agent(workflow_config, "review")
+        text = (TextInput("Paper Content:\n" + load_paper(paper_pdf_path)),) if provider == "openai" else ()
+        rating = generate_for_agent(
+            workflow_config, "review",
+            (*text, *pdf_inputs(paper_pdf_path, provider), TextInput("Rate this paper.")),
+            "json", system_instruction=sys_instruct,
+            generation_options=evaluation_generation_options(workflow_config),
+        ).output
+        axes = (
+            "coverage_and_completeness", "relevance_and_focus", "critical_analysis_and_synthesis",
+            "positioning_and_novelty", "organization_and_writing", "citation_practices_and_rigor",
+        )
+        if not isinstance(rating, dict) or not isinstance(rating.get("axis_scores"), dict):
+            raise InvalidOutputError("Literature review rating is missing scores.")
+        scores = rating["axis_scores"]
+        values = [rating.get("overall_score")]
+        for axis in axes:
+            item = scores.get(axis)
+            if not isinstance(item, dict) or not isinstance(item.get("justification"), str):
+                raise InvalidOutputError("Literature review rating is missing axis details.")
+            values.append(item.get("score"))
+        if any(isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 100 for score in values):
+            raise InvalidOutputError("Literature review scores must be between 0 and 100.")
+        return rating
     try:
         with open(paper_pdf_path, "rb") as f:
             pdf_bytes = f.read()
@@ -100,13 +136,15 @@ def _process_and_save_single_paper(
     current_ratings_dict: dict,
     avg_citation_count: int,
     model_name: str,
+    workflow_config: WorkflowConfig | None = None,
 ):
     """
     Helper function to run inside the thread.
     It rates the paper and immediately saves it to disk using a lock.
     """
     lit_rating = rate_single_paper(
-        paper_path, avg_citation_count=avg_citation_count, model_name=model_name
+        paper_path, avg_citation_count=avg_citation_count, model_name=model_name,
+        workflow_config=workflow_config,
     )
 
     if not lit_rating:
@@ -129,12 +167,15 @@ def perform_batch_rating(
     max_workers: int = 10,
     avg_citation_count: int = 58,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     if os.path.exists(output_json_path):
         with open(output_json_path, "r") as f:
             try:
                 all_lit_ratings = json.load(f)
             except json.JSONDecodeError:
+                if workflow_config:
+                    raise
                 all_lit_ratings = {}
                 print(
                     f"Warning: {output_json_path} was corrupted or empty. Starting fresh."
@@ -156,9 +197,19 @@ def perform_batch_rating(
         print("All papers have already been rated. Nothing to do.")
         return all_lit_ratings
 
-    print(
-        f"Starting parallel rating for {total_to_process} papers with {max_workers} threads..."
-    )
+    if workflow_config:
+        print(f"Starting sequential rating for {total_to_process} papers.")
+        for pid, path in tqdm.tqdm(papers_to_process.items(), total=total_to_process, desc="Rating Papers"):
+            _, success = _process_and_save_single_paper(
+                pid, path, output_json_path, all_lit_ratings,
+                avg_citation_count, model_name, workflow_config,
+            )
+            if not success:
+                print(f"Failed to rate paper: {pid}")
+        print(f"All {len(all_lit_ratings)} literature review ratings saved to {output_json_path}.")
+        return all_lit_ratings
+
+    print(f"Starting parallel rating for {total_to_process} papers with {max_workers} threads...")
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_paper = {
@@ -170,6 +221,7 @@ def perform_batch_rating(
                 all_lit_ratings,
                 avg_citation_count,
                 model_name,
+                workflow_config,
             ): pid
             for pid, path in papers_to_process.items()
         }
@@ -183,6 +235,8 @@ def perform_batch_rating(
                 if not success:
                     print(f"Failed to rate paper: {pid}")
             except Exception as exc:
+                if workflow_config:
+                    raise
                 print(f"Paper {paper_id} generated an exception: {exc}")
 
     print(
@@ -196,12 +250,13 @@ def perform_batch_rating_folder(
     paper_rel_path="latex_writeup/final_paper.pdf",
     avg_citation_count: int = 58,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     assert os.path.exists(root_folder), "Please provide a valid folder!"
 
     all_lit_ratings_save_path = os.path.join(
         root_folder,
-        f"lit_review_quality_ratings_{model_name}_{paper_rel_path.split('/')[-1].replace('.pdf', '')}.json",
+        f"lit_review_quality_ratings_{evaluation_model_name(model_name, workflow_config)}_{paper_rel_path.split('/')[-1].replace('.pdf', '')}.json",
     )
 
     all_filename = os.listdir(root_folder)
@@ -226,6 +281,7 @@ def perform_batch_rating_folder(
         max_workers=10,  # Adjustable based on API rate limits
         avg_citation_count=avg_citation_count,
         model_name=model_name,
+        workflow_config=workflow_config,
     )
 
     print_literature_review_stats(all_lit_ratings_save_path)
@@ -324,6 +380,7 @@ def perform_batch_rating_json(
     paper_info_json_path: str,
     avg_citation_count: int = 58,
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     with open(paper_info_json_path, "r") as f:
         paper_infos = json.load(f)
@@ -341,15 +398,17 @@ def perform_batch_rating_json(
         f"Extracted {len(paper_path_dict.keys())} papers from {paper_info_json_path}."
     )
 
-    output_json_path = paper_info_json_path.replace(
-        ".json", "_lit_review_quality_ratings.json"
-    )
+    suffix = "_lit_review_quality_ratings"
+    if workflow_config:
+        suffix += f"_{evaluation_model_name(model_name, workflow_config)}"
+    output_json_path = paper_info_json_path.replace(".json", f"{suffix}.json")
     all_lit_ratings = perform_batch_rating(
         paper_path_dict=paper_path_dict,
         output_json_path=output_json_path,
         max_workers=10,
         avg_citation_count=avg_citation_count,
         model_name=model_name,
+        workflow_config=workflow_config,
     )
 
     print_literature_review_stats(output_json_path)

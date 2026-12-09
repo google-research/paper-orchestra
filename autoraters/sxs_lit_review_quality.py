@@ -19,6 +19,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from utils.pdf_utils import load_paper
 from utils.llm_backend_utils import call_llm_with_text_prompt
+from utils.llm_adapters import InvalidOutputError, TextInput
+from utils.workflow_config import (
+    WorkflowConfig, evaluation_generation_options, evaluation_model_description,
+    evaluation_model_name, generate_for_agent,
+)
 from autoraters.prompts.sxs_quality_prompts import sxs_lit_review_quality_system_prompt
 
 # Global lock for file writing
@@ -26,7 +31,8 @@ FILE_LOCK = threading.Lock()
 
 
 def rate_sxs_lit_review(
-    paper1_text: str, paper2_text: str, model_name: str = "gemini-3.1-pro-preview"
+    paper1_text: str, paper2_text: str, model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     max_retries = 5
     cur_try = 0
@@ -34,6 +40,21 @@ def rate_sxs_lit_review(
 
     prompt = f"Paper 1:\n{paper1_text}\n\n---\n\nPaper 2:\n{paper2_text}\n\nTask: Compare the literature review quality of these two papers side by side."
 
+    if workflow_config:
+        rating = generate_for_agent(
+            workflow_config, "review", (TextInput(prompt),), "json",
+            system_instruction=sxs_lit_review_quality_system_prompt,
+            generation_options=evaluation_generation_options(workflow_config),
+        ).output
+        if (
+            not isinstance(rating, dict)
+            or rating.get("winner") not in ("paper_1", "paper_2", "tie")
+            or any(not isinstance(rating.get(key), str) or not rating[key].strip() for key in (
+                "paper_1_analysis", "paper_2_analysis", "comparison_justification"
+            ))
+        ):
+            raise InvalidOutputError("Literature comparison is missing required analysis or a valid winner.")
+        return rating
     while (not succeed) and cur_try < max_retries:
         try:
             if "gemini" in model_name:
@@ -85,6 +106,7 @@ def _process_and_save_single_sxs(
     model_name: str,
     exp1_name: str,
     exp2_name: str,
+    workflow_config: WorkflowConfig | None = None,
 ):
     """
     Helper function to run inside the thread. Rates SxS lit review twice (both orders) and aggregates.
@@ -92,17 +114,21 @@ def _process_and_save_single_sxs(
     try:
         paper1_text = load_paper(paper1_path, min_size=100)
     except Exception as e:
+        if workflow_config:
+            raise
         print(f"Error reading paper 1 {paper1_path}: {e}")
         return paper_id, False
 
     try:
         paper2_text = load_paper(paper2_path, min_size=100)
     except Exception as e:
+        if workflow_config:
+            raise
         print(f"Error reading paper 2 {paper2_path}: {e}")
         return paper_id, False
 
-    rating1 = rate_sxs_lit_review(paper1_text, paper2_text, model_name=model_name)
-    rating2 = rate_sxs_lit_review(paper2_text, paper1_text, model_name=model_name)
+    rating1 = rate_sxs_lit_review(paper1_text, paper2_text, model_name=model_name, workflow_config=workflow_config)
+    rating2 = rate_sxs_lit_review(paper2_text, paper1_text, model_name=model_name, workflow_config=workflow_config)
 
     if not rating1 or not rating2:
         print(
@@ -184,11 +210,12 @@ def perform_sxs_lit_review_batch(
     exp2_name: str,
     output_folder: str = "./logs/sxs_lit_review_quality",
     model_name: str = "gemini-3.1-pro-preview",
+    workflow_config: WorkflowConfig | None = None,
 ):
     print(f"Starting Enhanced SxS Lit Review batch execution...", flush=True)
     print(f"Project 1: {project_folder_1} ({rel_path_1})", flush=True)
     print(f"Project 2: {project_folder_2} ({rel_path_2})", flush=True)
-    print(f"Comparing [{exp1_name}] vs [{exp2_name}] using {model_name}", flush=True)
+    print(f"Comparing [{exp1_name}] vs [{exp2_name}] using {evaluation_model_description(model_name, workflow_config)}", flush=True)
 
     os.makedirs(output_folder, exist_ok=True)
     conference = "unknown"
@@ -199,7 +226,7 @@ def perform_sxs_lit_review_batch(
 
     output_json_path = os.path.join(
         output_folder,
-        f"sxs_lit_review_enhanced_{model_name}_{exp1_name}_vs_{exp2_name}_{conference}.json",
+        f"sxs_lit_review_enhanced_{evaluation_model_name(model_name, workflow_config)}_{exp1_name}_vs_{exp2_name}_{conference}.json",
     )
 
     current_results = {}
@@ -233,25 +260,33 @@ def perform_sxs_lit_review_batch(
 
     print(f"Found {len(common_ids)} overlapping papers to evaluate.", flush=True)
 
-    max_workers = 3
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = []
+    if workflow_config:
         for pid, p1, p2 in common_ids:
-            f = executor.submit(
-                _process_and_save_single_sxs,
-                pid,
-                p1,
-                p2,
-                output_json_path,
-                current_results,
-                model_name,
-                exp1_name,
-                exp2_name,
+            _process_and_save_single_sxs(
+                pid, p1, p2, output_json_path, current_results, model_name,
+                exp1_name, exp2_name, workflow_config,
             )
-            futures.append(f)
+    else:
+        max_workers = 3
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = []
+            for pid, p1, p2 in common_ids:
+                f = executor.submit(
+                    _process_and_save_single_sxs,
+                    pid,
+                    p1,
+                    p2,
+                    output_json_path,
+                    current_results,
+                    model_name,
+                    exp1_name,
+                    exp2_name,
+                    workflow_config,
+                )
+                futures.append(f)
 
-        for future in as_completed(futures):
-            future.result()
+            for future in as_completed(futures):
+                future.result()
 
     wins_5pt = 0
     leaning_wins_5pt = 0

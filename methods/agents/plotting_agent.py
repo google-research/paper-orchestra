@@ -18,6 +18,8 @@ import base64
 import concurrent.futures
 
 from utils.common_utils import load_md_file
+from utils.workflow_config import WorkflowConfig
+from utils.llm_adapters import ConfigurationError, ProviderError, UnsupportedCapabilityError
 from utils.paper_banana_utils import (
     retrieve_few_shot_examples,
     predict_figure_content,
@@ -25,6 +27,7 @@ from utils.paper_banana_utils import (
     generate_figure_visuals,
     critique_and_revise_figure,
     generate_figure_caption,
+    image_media_type,
 )
 
 
@@ -34,7 +37,11 @@ def process_single_figure(
     model_name="gemini-3.1-pro-preview",
     image_model_name="gemini-3-pro-image-preview",
     max_critic_rounds=3,
+    workflow_config: WorkflowConfig | None = None,
 ):
+    if workflow_config and workflow_config.provider not in (None, "gemini"):
+        raise ConfigurationError("Plotting requires Gemini image-generation support.")
+    agent_options = {"workflow_config": workflow_config} if workflow_config else {}
     print(f"Processing figure: {fig_plan.get('figure_id', 'Unknown')}")
     title = fig_plan.get("title", "")
     plot_type = fig_plan.get("plot_type", "").lower()
@@ -80,6 +87,7 @@ def process_single_figure(
         raw_content=raw_content,
         description=visual_intent,
         model_name=model_name,
+        **agent_options,
     )
 
     # 2. Plan/Predict Content
@@ -90,6 +98,7 @@ def process_single_figure(
         description=visual_intent,
         examples=examples,
         model_name=model_name,
+        **agent_options,
     )
 
     # 3. Stylist Refinement
@@ -100,6 +109,7 @@ def process_single_figure(
         description=visual_intent,
         figure_desc=figure_desc,
         model_name=model_name,
+        **agent_options,
     )
 
     # 4. Initial Generation
@@ -112,6 +122,7 @@ def process_single_figure(
         model_name=model_name,
         image_model_name=image_model_name,
         aspect_ratio=aspect_ratio,
+        **agent_options,
     )
 
     current_description = styled_figure_desc
@@ -132,6 +143,7 @@ def process_single_figure(
                 base64_image=current_img,
                 round_idx=round_idx,
                 model_name=model_name,
+                **agent_options,
             )
 
             critic_history.append(
@@ -158,15 +170,21 @@ def process_single_figure(
                 model_name=model_name,
                 image_model_name=image_model_name,
                 aspect_ratio=aspect_ratio,
+                **agent_options,
             )
 
             if new_img:
                 current_img = new_img
         except Exception as e:
+            if workflow_config:
+                raise
             print(
                 f"[ERROR in {fig_plan.get('figure_id', 'Unknown')} Critic Round {round_idx + 1}]: {e}"
             )
             break
+
+    if workflow_config and not current_img:
+        raise ProviderError("Plot code did not produce an image after the available critic rounds.")
 
     print(f"[{fig_plan.get('figure_id', 'Unknown')}] Generating caption...")
     caption = generate_figure_caption(
@@ -176,6 +194,7 @@ def process_single_figure(
         figure_desc=current_description,
         base64_image=current_img,
         model_name=model_name,
+        **agent_options,
     )
 
     clean_description = current_description
@@ -207,10 +226,14 @@ class PlottingAgent:
         model_name: str = "gemini-3.1-pro-preview",
         image_model_name: str = "gemini-3-pro-image-preview",
         max_critic_rounds: int = 3,
+        workflow_config: WorkflowConfig | None = None,
     ):
+        if workflow_config and workflow_config.provider not in (None, "gemini"):
+            raise ConfigurationError("Plotting requires Gemini image-generation support.")
         self.model_name = model_name
         self.image_model_name = image_model_name
         self.max_critic_rounds = max_critic_rounds
+        self.workflow_config = workflow_config
 
     def run(
         self,
@@ -233,6 +256,7 @@ class PlottingAgent:
                     self.model_name,
                     self.image_model_name,
                     self.max_critic_rounds,
+                    **({"workflow_config": self.workflow_config} if self.workflow_config else {}),
                 ): plan
                 for plan in plotting_plan
             }
@@ -241,6 +265,8 @@ class PlottingAgent:
                     res = future.result()
                     results.append(res)
                 except Exception as e:
+                    if self.workflow_config:
+                        raise
                     plan = futures[future]
                     import traceback
 
@@ -254,15 +280,36 @@ class PlottingAgent:
             os.makedirs(figures_dir, exist_ok=True)
 
             for res in results:
+                if self.workflow_config and not res.get("base64_img"):
+                    raise ProviderError("Plotting did not produce a figure image.")
                 if res.get("base64_img"):
+                    fig_id = res.get("figure_id")
+                    if self.workflow_config and (
+                        not isinstance(fig_id, str) or not fig_id.strip()
+                        or fig_id in (".", "..") or "/" in fig_id or "\\" in fig_id
+                    ):
+                        raise ProviderError("Generated figure has an invalid identifier.")
                     fig_id_clean = res["figure_id"].replace(" ", "_").lower()
-                    img_path = os.path.join(figures_dir, f"{fig_id_clean}.jpg")
                     try:
+                        image_data = base64.b64decode(res["base64_img"])
+                        extension = "jpg"
+                        if self.workflow_config:
+                            image_type = image_media_type(image_data)
+                            if image_type not in ("image/jpeg", "image/png"):
+                                raise UnsupportedCapabilityError(
+                                    "Generated figures must be JPEG or PNG for LaTeX."
+                                )
+                            extension = "jpg" if image_type == "image/jpeg" else "png"
+                        img_path = os.path.join(figures_dir, f"{fig_id_clean}.{extension}")
                         with open(img_path, "wb") as fh:
-                            fh.write(base64.b64decode(res["base64_img"]))
+                            fh.write(image_data)
                         print(f"Saved {img_path}")
-                        res["image_path"] = f"figures/{fig_id_clean}.jpg"
+                        res["image_path"] = f"figures/{fig_id_clean}.{extension}"
                     except Exception as e:
+                        if self.workflow_config:
+                            if isinstance(e, UnsupportedCapabilityError):
+                                raise
+                            raise ProviderError("Could not save generated figure.") from None
                         print(f"Failed to save image {fig_id_clean}: {e}")
 
                 if "base64_img" in res:
