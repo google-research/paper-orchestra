@@ -8,6 +8,9 @@ The skill does not approximate those stages with a shorter native writing prompt
 This reuses the pipeline; it does not certify its scientific quality or remove
 its existing AI/ML conference framing.
 
+For assessing an existing PDF rather than writing a manuscript, use the separate
+[paper-orchestra-assessment skill](copilot-assessment-skill.md).
+
 ## Install the engine once per machine
 
 Use a trusted application checkout and Python 3.11+ environment. At an approved
