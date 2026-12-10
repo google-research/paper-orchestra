@@ -130,7 +130,14 @@ To use OCR, install Tesseract and its English (`eng`) language data for your
 operating system. PyMuPDF must be able to find the tessdata directory; where
 necessary, set `TESSDATA_PREFIX` to that directory before running the command.
 
-Embedded text is extracted first. In auto mode, extraction failures, replacement characters,
+Embedded text is extracted first, preserving text blocks rather than merging
+physical lines across neighboring columns. The same block-preserving extraction
+is used for local OCR text pages. Block ordering is not a guarantee of correct
+reading order for every layout; figures, tables, equations, and complex layouts
+still need visual inspection. Exact quotations are checked against the resulting
+page chunk without whitespace normalization or reconstructed sentences.
+
+In auto mode, extraction failures, replacement characters,
 low-text image pages, or images occupying at least half the page trigger OCR.
 These are recovery heuristics, not proof of a scanned page: figures can trigger
 them, and other layout/extraction problems may remain undetected. Low text
@@ -146,7 +153,15 @@ Assessment uses page-local chunks of at most 8,000 characters, preserving exact
 text ranges. Each substantive observation needs page evidence; interpretations
 need explicit qualifiers. Observations are collected across chunks without
 claiming a holistic scientific review. An apparently absent detail may appear
-elsewhere in the paper. Quotations are validated against the reviewed extracted
+elsewhere in the paper. Invalid assessment schema, quotations, or inference
+qualifiers are retried up to three model responses per chunk, with explicit
+validation feedback and logged retries. Only a validated response advances
+coverage or is persisted. Exhausted validation retries and provider/service
+errors still fail the run, retaining earlier validated chunks. These
+validation retries are separate from the model adapter's request retries and
+can increase latency and usage.
+
+Quotations are validated against the reviewed extracted
 chunk, not the page image. Verify important OCR text, equations, tables, graphs,
 and numbers manually. Low-text, unreadable, and OCR-derived coverage is flagged.
 
