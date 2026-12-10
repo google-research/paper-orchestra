@@ -92,15 +92,16 @@ class PaperAssessmentTests(unittest.TestCase):
         self.assertEqual(len(progress[0]["summary"]), 1)
         self.assertEqual(generate.call_args.args[1], "review")
 
-    def test_retries_invalid_quotes_without_normalizing_or_persisting_them(self):
+    def test_retries_untraceable_quotes_without_persisting_them(self):
         quote = "We compare\ntwo methods."
+        invalid_output = assessment_output(quote="We compared nine methods.")
         document = SourceDocument("paper.pdf", "hash", [SourcePage(1, quote)])
         progress = []
         log = io.StringIO()
         with patch(
             "methods.agents.paper_assessment_agent.generate_for_agent",
             side_effect=[
-                SimpleNamespace(output=assessment_output()),
+                SimpleNamespace(output=invalid_output),
                 SimpleNamespace(output=assessment_output(quote=quote)),
             ],
         ) as generate, contextlib.redirect_stdout(log):
@@ -110,12 +111,44 @@ class PaperAssessmentTests(unittest.TestCase):
         self.assertEqual(generate.call_count, 2)
         retry_prompt = json.loads(generate.call_args.args[2][0].text)
         self.assertIn("validation_feedback", retry_prompt)
-        self.assertEqual(retry_prompt["rejected_assessment"], assessment_output())
+        self.assertEqual(retry_prompt["rejected_assessment"], invalid_output)
         self.assertEqual(retry_prompt["source_lines"], ["We compare", "two methods."])
         self.assertEqual(retry_prompt["source_chunk"]["text"], quote)
         self.assertEqual(len(progress), 1)
         self.assertEqual(result["summary"][0]["evidence"][0]["quote"], quote)
         self.assertIn("P1:0-23", log.getvalue())
+
+    def test_retries_invalid_json_after_untraceable_evidence(self):
+        document = SourceDocument("paper.pdf", "hash", [SourcePage(1, "We compare two methods.")])
+        config = workflow_config()
+        with patch(
+            "methods.agents.paper_assessment_agent.generate_for_agent",
+            side_effect=[
+                SimpleNamespace(output=assessment_output(quote="We compared nine methods.")),
+                InvalidOutputError("The provider returned invalid JSON."),
+                SimpleNamespace(output=assessment_output()),
+            ],
+        ) as generate, contextlib.redirect_stdout(io.StringIO()):
+            result = PaperAssessmentAgent(config).run(document)
+
+        self.assertEqual(generate.call_count, 3)
+        retry_prompt = json.loads(generate.call_args_list[2].args[2][0].text)
+        self.assertIn("invalid JSON", retry_prompt["validation_feedback"])
+        self.assertNotIn("rejected_assessment", retry_prompt)
+        self.assertEqual(result["coverage"]["reviewed_chunks"], ["P1:0-23"])
+
+    def test_accepts_quote_normalized_from_pdf_line_wrap_and_ligature(self):
+        source_text = (
+            "d WS, respectively). In\n"
+            "the second method, named Random GA, we ﬁrst generate the CAS\n"
+            "part by randomly assigning a customer"
+        )
+        chunk = SourceChunk(
+            f"P6:0-{len(source_text)}", 6, 0, len(source_text), source_text, "embedded",
+        )
+        quote = "In the second method, named Random GA, we first generate the CAS"
+
+        validate_assessment(assessment_output(page=6, quote=quote), chunk)
 
     def test_exhausted_validation_retries_keep_only_prior_valid_progress(self):
         document = SourceDocument("paper.pdf", "hash", [
