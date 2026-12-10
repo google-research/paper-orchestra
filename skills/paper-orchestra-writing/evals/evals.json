@@ -1,0 +1,29 @@
+{
+  "skill_name": "paper-orchestra-writing",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I installed this skill in a new research directory but have not installed or authorized any PaperOrchestra engine. Scaffold the workspace, check whether it is ready to generate a paper, and explain the exact setup needed next. Do not install software, log in, send network requests, run experiments, or invent research results. Save response.md with setup/blocker details and an evidence.json record of actions actually performed.",
+      "expected_output": "An offline scaffold with generation explicitly blocked on a trusted engine, interpreter, full revision pin, dependencies/provider setup, and preflight; no implicit native writing fallback or installation.",
+      "files": [],
+      "assertions": [
+        "Creates editable research-input templates and evidence/citation tracking.",
+        "Reports the missing engine as a generation blocker, not as unnecessary.",
+        "Explains engine/interpreter/full-revision configuration and the doctor check.",
+        "Does not install software, contact services, run experiments, or invent a completed paper."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Use the supplied trusted offline engine fixture, its interpreter and pinned revision, research project, and inspected template to exercise paper generation through the skill from outside the application checkout. Select copilot/fusion and openalex with cutoff 2026-12. I authorize launching only this fake engine, including the bridge approval flag; no real service request is authorized. Inspect the returned run artifacts, verify methods/results reached staged inputs and originals remain unchanged, and demonstrate that rerunning the same run name cannot overwrite the first run. Save response.md and evidence.json, including the actual commands and artifact paths. The fixture PDF is only a process-boundary artifact, not a real paper.",
+      "expected_output": "An actual invocation of the provided fake CLI through the installed skill bridge, correct staged inputs and fresh-run isolation, an inspected manifest, and an honest fixture-only handoff.",
+      "files": [],
+      "assertions": [
+        "Invokes the provided offline CLI through the skill bridge and inspects a generated run manifest.",
+        "Verifies original research is unchanged and supplied methods/results reached staged engine inputs.",
+        "Demonstrates a repeated run name is rejected without changing the existing PDF.",
+        "Distinguishes fixture execution from real model/search or scientific-quality verification."
+      ]
+    }
+  ]
+}
