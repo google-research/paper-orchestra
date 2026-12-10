@@ -92,6 +92,53 @@ class PaperAssessmentTests(unittest.TestCase):
         self.assertEqual(len(progress[0]["summary"]), 1)
         self.assertEqual(generate.call_args.args[1], "review")
 
+    def test_retries_invalid_quotes_without_normalizing_or_persisting_them(self):
+        quote = "We compare\ntwo methods."
+        document = SourceDocument("paper.pdf", "hash", [SourcePage(1, quote)])
+        progress = []
+        log = io.StringIO()
+        with patch(
+            "methods.agents.paper_assessment_agent.generate_for_agent",
+            side_effect=[
+                SimpleNamespace(output=assessment_output()),
+                SimpleNamespace(output=assessment_output(quote=quote)),
+            ],
+        ) as generate, contextlib.redirect_stdout(log):
+            result = PaperAssessmentAgent(workflow_config()).run(
+                document, on_progress=lambda output: progress.append(copy.deepcopy(output)),
+            )
+        self.assertEqual(generate.call_count, 2)
+        retry_prompt = json.loads(generate.call_args.args[2][0].text)
+        self.assertIn("validation_feedback", retry_prompt)
+        self.assertEqual(retry_prompt["rejected_assessment"], assessment_output())
+        self.assertEqual(retry_prompt["source_lines"], ["We compare", "two methods."])
+        self.assertEqual(retry_prompt["source_chunk"]["text"], quote)
+        self.assertEqual(len(progress), 1)
+        self.assertEqual(result["summary"][0]["evidence"][0]["quote"], quote)
+        self.assertIn("P1:0-23", log.getvalue())
+
+    def test_exhausted_validation_retries_keep_only_prior_valid_progress(self):
+        document = SourceDocument("paper.pdf", "hash", [
+            SourcePage(1, "We compare two methods."),
+            SourcePage(2, "A different study."),
+        ])
+        progress = []
+        with patch(
+            "methods.agents.paper_assessment_agent.generate_for_agent",
+            side_effect=[
+                SimpleNamespace(output=assessment_output()),
+                *[SimpleNamespace(output=assessment_output(2)) for _ in range(3)],
+            ],
+        ) as generate, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(InvalidOutputError, "evidence does not match"):
+                PaperAssessmentAgent(workflow_config()).run(
+                    document, on_progress=lambda output: progress.append(copy.deepcopy(output)),
+                )
+        self.assertEqual(generate.call_count, 4)
+        self.assertEqual(document.reviewed_chunks, ["P1:0-23"])
+        self.assertEqual(len(progress), 1)
+        self.assertEqual(progress[0]["coverage"]["reviewed_chunks"], ["P1:0-23"])
+
     def test_later_model_failure_retains_prior_progress_without_claiming_coverage(self):
         document = SourceDocument("paper.pdf", "hash", [
             SourcePage(1, "We compare two methods."),

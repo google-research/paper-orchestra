@@ -26,6 +26,11 @@ Every observation needs at least one exact, contiguous quotation from this chunk
 and its page number. Label the statement as reported or inference. Inferences
 require an explicit qualifier, including that an apparently missing detail may
 appear on another page. Do not equate missing reporting with a flawed method.
+Copy quotation text verbatim, preserving line breaks (escaped as \\n in JSON),
+hyphenation, and Unicode ligatures. Prefer a short exact substring to a
+reconstructed sentence; never join separated passages into one quotation.
+Prefer quotations within a single source line; cite separate lines as separate
+evidence objects rather than rewriting a multi-line sentence.
 Do not claim independent reproduction, verified scientific validity, or novelty.
 OCR text can be incorrect; quotations match extracted text, not verified images.
 Figures, equations, tables, and unreviewed content require human inspection.

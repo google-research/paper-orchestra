@@ -21,7 +21,7 @@ from unittest.mock import Mock, patch
 import pymupdf
 
 from utils.document_ingestion import (
-    DocumentIngestionError, SourceDocument, SourcePage, ingest_pdf, source_chunks,
+    DocumentIngestionError, SourceDocument, SourcePage, ingest_pdf, local_ocr, source_chunks,
 )
 
 
@@ -41,6 +41,50 @@ def make_pdf(path: Path, *, scanned: bool = False) -> None:
 
 
 class DocumentIngestionTests(unittest.TestCase):
+    def test_two_columns_keep_multiline_evidence_contiguous(self):
+        from methods.agents.paper_assessment_agent import validate_assessment
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "columns.pdf"
+            quote = "Robots visit charging stations\nbefore their batteries are exhausted."
+            with pymupdf.open() as pdf:
+                page = pdf.new_page()
+                page.insert_text((40, 50), "A study of energy-aware planning")
+                page.insert_textbox(
+                    (320, 80, 570, 160),
+                    "The baseline uses fixed routes.\nIts costs are evaluated separately.",
+                )
+                page.insert_textbox((40, 80, 290, 160), quote)
+                page.insert_text((40, 200), "Figure 1. The experimental platform.")
+                pdf.save(path)
+            document = ingest_pdf(path)
+            chunk, = source_chunks(document)
+            self.assertIn(quote, chunk.text)
+            self.assertIn("Its costs are evaluated separately.", chunk.text)
+            self.assertIn("Figure 1. The experimental platform.", chunk.text)
+            validate_assessment({
+                "summary": [{
+                    "statement": "Robots recharge before exhausting their batteries.",
+                    "interpretation": "reported", "qualifier": "",
+                    "evidence": [{"page": 1, "quote": quote}],
+                }],
+                "contributions": [], "findings": [],
+            }, chunk)
+
+    def test_local_ocr_preserves_blocks_from_its_textpage(self):
+        quote = "An online planner adjusts routes\nwhen energy consumption changes."
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            page.insert_textbox((40, 80, 290, 160), quote)
+            page.insert_textbox(
+                (320, 80, 570, 160), "A different column reports\nsimulation measurements.",
+            )
+            textpage = page.get_textpage()
+            with patch.object(pymupdf.Page, "get_textpage_ocr", return_value=textpage):
+                recovered = local_ocr(page)
+            self.assertIn(quote, recovered)
+            self.assertIn("simulation measurements.", recovered)
+
     def test_embedded_text_preserves_source_pages_hash_and_avoids_ocr(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "paper.pdf"

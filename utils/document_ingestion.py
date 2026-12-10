@@ -65,10 +65,16 @@ class DocumentIngestionError(ValueError):
         self.document = document
 
 
+def _block_text(page: pymupdf.Page, *, textpage: pymupdf.TextPage | None = None) -> str:
+    blocks = page.get_text("blocks", textpage=textpage, sort=True)
+    # Sorting plain text joins physical lines across neighboring columns.
+    return "\n".join(block[4] for block in blocks if block[6] == 0)
+
+
 def local_ocr(page: pymupdf.Page) -> str:
     """Use PyMuPDF's Tesseract integration; no subprocess or hosted OCR."""
     textpage = page.get_textpage_ocr(language="eng", dpi=300, full=True)
-    return page.get_text(textpage=textpage, sort=True)
+    return _block_text(page, textpage=textpage)
 
 
 def ingest_pdf(
@@ -102,7 +108,7 @@ def ingest_pdf(
             extraction_failed = False
             image_detection_failed = False
             try:
-                record.embedded_text = page.get_text(sort=True)
+                record.embedded_text = _block_text(page)
             except (RuntimeError, ValueError):
                 extraction_failed = True
                 record.warnings.append("Embedded-text extraction failed.")
