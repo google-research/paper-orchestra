@@ -6,6 +6,9 @@ roadmap. It does not modify the source PDF, run experiments, generate a journal
 manuscript, or certify scientific validity, novelty, publisher permissions, or
 submission readiness. The existing writing CLI and Streamlit UI are unchanged.
 
+For CLI-backed orchestration from Copilot in a separate research directory,
+use the [paper-orchestra-assessment skill](copilot-assessment-skill.md).
+
 ## Run
 
 Use the normal project environment and dependencies:

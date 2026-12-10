@@ -1,0 +1,51 @@
+{
+  "$schema": "./config.schema.json",
+  "security": {
+    "authentication": {
+      "secretEnvironmentVariables": [
+        "OPENALEX_API_KEY",
+        "SEMANTIC_SCHOLAR_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GITHUB_TOKEN",
+        "GH_TOKEN"
+      ],
+      "type": "engine-managed-provider-authentication"
+    },
+    "authorization": {
+      "requiredScopes": []
+    },
+    "network": {
+      "allowedHosts": [
+        "api.openalex.org",
+        "api.semanticscholar.org",
+        "export.arxiv.org",
+        "arxiv.org",
+        "github.com",
+        "api.github.com",
+        "*.githubcopilot.com",
+        "copilot-proxy.githubusercontent.com",
+        "api.openai.com",
+        "generativelanguage.googleapis.com",
+        "aiplatform.googleapis.com",
+        "*.aiplatform.googleapis.com",
+        "oauth2.googleapis.com"
+      ],
+      "requireTls": true
+    },
+    "redaction": {
+      "patterns": [
+        "Authorization",
+        "api_key",
+        "OPENALEX_API_KEY",
+        "SEMANTIC_SCHOLAR_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "password",
+        "token"
+      ]
+    }
+  }
+}

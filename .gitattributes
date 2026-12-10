@@ -1,2 +1,3 @@
 # Preserve the security generator's byte-exact schema, including its blank line at EOF.
 skills/paper-orchestra-writing/config.schema.json whitespace=-blank-at-eof
+skills/paper-orchestra-assessment/config.schema.json whitespace=-blank-at-eof

@@ -471,6 +471,9 @@ For a separate research project, use the new
 [paper-orchestra-writing Copilot skill](docs/copilot-skill.md): install the
 skill into a research project, configure a shared engine installation, scaffold
 research inputs, and invoke the existing writing pipeline through Copilot.
+For an existing PDF, use the separate
+[paper-orchestra-assessment Copilot skill](docs/copilot-assessment-skill.md)
+to run assessment and extension planning with the same shared engine.
 The CLI and Streamlit application remain available unchanged.
 
 Implementation tasks finish with an automatic OCR review-and-fix loop, even when
