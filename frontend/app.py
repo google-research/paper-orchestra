@@ -31,8 +31,6 @@ import datetime
 import io
 import zipfile
 from streamlit.runtime.scriptrunner import add_script_run_ctx
-import signal
-import ctypes
 from frontend_utils import send_notification_email
 
 load_dotenv()
@@ -319,6 +317,34 @@ def handle_live_execution(
                     False  # Fixed: ensures inputs pop back up if validation fails
                 )
                 st.rerun()
+
+            if "gpt" in selected_model.lower():
+                credential_configured = bool(os.getenv("OPENAI_API_KEY"))
+                credential_message = (
+                    "OPENAI_API_KEY is missing. Add it to the repository .env "
+                    "file before starting the pipeline."
+                )
+            else:
+                credential_configured = bool(
+                    os.getenv("GEMINI_API_KEY")
+                    or (
+                        os.getenv("VERTEX_AI_PROJECT")
+                        and os.getenv("VERTEX_AI_LOCATION")
+                    )
+                )
+                credential_message = (
+                    "Gemini credentials are missing. Set GEMINI_API_KEY, or set "
+                    "VERTEX_AI_PROJECT and VERTEX_AI_LOCATION in the repository "
+                    ".env file before starting the pipeline."
+                )
+
+            if not credential_configured:
+                st.session_state.error_message = f"❌ {credential_message}"
+                st.session_state.running = False
+                st.session_state.locked = False
+                st.session_state.hide_inputs = False
+                st.rerun()
+
             st.session_state.thread_started = True
 
             base_directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -376,12 +402,6 @@ def handle_live_execution(
                 figures_list,
             ):
                 try:
-                    libc = ctypes.CDLL(None)
-                    process_set_parent_death_signal = 1
-
-                    def set_death_signal():
-                        libc.prctl(process_set_parent_death_signal, signal.SIGKILL)
-
                     os.makedirs(run_directory, exist_ok=True)
                     raw_materials_directory = os.path.join(
                         run_directory, "raw_materials"
@@ -410,14 +430,29 @@ def handle_live_execution(
                             with open(figure_path, "wb") as file_object:
                                 file_object.write(figure["file"].getvalue())
 
-                    process = subprocess.Popen(
-                        execution_command,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        cwd=working_directory,
-                        preexec_fn=set_death_signal,
-                    )
+                    popen_kwargs = {
+                        "stdout": subprocess.PIPE,
+                        "stderr": subprocess.STDOUT,
+                        "text": True,
+                        "cwd": working_directory,
+                        "encoding": "utf-8",
+                        "errors": "replace",
+                    }
+                    if os.name != "nt":
+                        def set_death_signal():
+                            import ctypes
+                            import signal
+
+                            libc = ctypes.CDLL(None)
+                            process_set_parent_death_signal = 1
+                            libc.prctl(
+                                process_set_parent_death_signal,
+                                signal.SIGKILL,
+                            )
+
+                        popen_kwargs["preexec_fn"] = set_death_signal
+
+                    process = subprocess.Popen(execution_command, **popen_kwargs)
 
                     current_step_name = steps_list[0]
                     st.session_state.current_step = 0
@@ -519,9 +554,14 @@ def handle_live_execution(
                                 attachments=attachments,
                             )
                 except Exception as exception_object:
+                    import traceback
+
                     st.session_state.logs[
                         "Content Refinement"
-                    ] += f"\n❌ Error in thread: {exception_object}"
+                    ] += (
+                        f"\n❌ Error in thread: {exception_object}\n"
+                        f"{traceback.format_exc()}"
+                    )
                 finally:
                     st.session_state.running = False
                     st.session_state.thread_started = False
