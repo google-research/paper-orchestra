@@ -26,6 +26,7 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
     conda activate paper_orchestra
     pip install -r requirements.txt
     ```
+    The pipeline also runs `pdflatex` and `bibtex` to compile the paper, and `pip` does not install them. Install a LaTeX distribution such as [TeX Live](https://www.tug.org/texlive/) with the packages your template loads (the CVPR template needs `silence` and `subcaption`, for example), and make sure both commands are on your `PATH`.
 
 2.  **Environment Variables**: Create a `.env` file in the root of the project and add your API keys:
     ```env
@@ -69,7 +70,7 @@ python paper_writing_cli.py \
 ```
 
 ### Key Arguments
-*   `--raw_materials_dir`: (Required) Directory containing the raw materials (e.g., idea and experimental log).
+*   `--raw_materials_dir`: (Required) Directory containing the raw materials. It must contain the idea as `idea_sparse.md` and the experimental log as `experimental_log.md`, and you can pass `--idea_filename` and `--experimental_log_filename` if your files have other names. With `--use_plotting true`, keep the default names, because the plotting agent does not read those two flags and looks for the files by name.
 *   `--latex_template_dir`: (Required) Directory containing the LaTeX template (e.g., `templates/cvpr2025`).
 *   `--output_dir`: Directory to output the generated paper. If not specified, an automatic folder with a timestamp is created.
 *   `--use_plotting`: Enable the plotting agent workflow to generate figures from code (Default: `False`).
