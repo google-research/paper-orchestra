@@ -272,9 +272,14 @@ class RouterTests(unittest.TestCase):
                     "task",
                 ],
                 "gpt-5",
-                generation_configs={"system_instruction": "S", "temperature": 0.2},
+                generation_configs={
+                    "system_instruction": "S",
+                    "temperature": 0.2,
+                    "max_completion_tokens": 100,
+                },
             )
         kwargs = openai.call_args.kwargs
+        self.assertEqual(kwargs["generation_configs"], {"max_completion_tokens": 100})
         content = kwargs["content"]
         self.assertIn("findings", content[0]["text"])
         self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/png;base64,"))

@@ -195,12 +195,16 @@ def call_llm_with_contents(
                 raise ValueError(
                     f"OpenAI models don't accept '{part.inline_data.mime_type}' parts here."
                 )
+        configs_for_openai = dict(generation_configs)
+        system_prompt = configs_for_openai.pop("system_instruction", None)
+        configs_for_openai.pop("temperature", None)
         return call_openai_models_with_content(
             content=content,
             model_name=model_name,
+            generation_configs=configs_for_openai,
             result_parsing_func=parser,
             check_parsed_response_not_none=check_parsed_response_not_none,
-            system_prompt=generation_configs.get("system_instruction"),
+            system_prompt=system_prompt,
         )
     else:
         return call_gemini_with_contents(
