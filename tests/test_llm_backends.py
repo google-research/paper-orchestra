@@ -165,6 +165,13 @@ class _Stream:
         return self.outcome
 
 
+def _status_error(error_class, status):
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    return error_class(
+        "error", response=httpx2.Response(status, request=request), body=None
+    )
+
+
 class ClaudeRetryTests(unittest.TestCase):
     """Control flow of call_claude_with_content, with a scripted client."""
 
@@ -198,14 +205,25 @@ class ClaudeRetryTests(unittest.TestCase):
             self.call(_message(_text("{"), stop_reason="max_tokens"))
         self.assertEqual(self.calls, 1)
 
-    def test_bad_request_is_not_retried(self):
-        request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
-        error = anthropic.BadRequestError(
-            "bad", response=httpx2.Response(400, request=request), body=None
+    def test_client_errors_are_not_retried(self):
+        for error_class, status in [
+            (anthropic.BadRequestError, 400),
+            (anthropic.APIStatusError, 413),
+            (anthropic.UnprocessableEntityError, 422),
+        ]:
+            with self.subTest(status=status):
+                with self.assertRaises(error_class):
+                    self.call(_status_error(error_class, status))
+                self.assertEqual(self.calls, 1)
+
+    def test_rate_limit_and_server_errors_are_retried(self):
+        result = self.call(
+            _status_error(anthropic.RateLimitError, 429),
+            _status_error(anthropic.InternalServerError, 500),
+            _message(_text("ok")),
         )
-        with self.assertRaises(anthropic.BadRequestError):
-            self.call(error)
-        self.assertEqual(self.calls, 1)
+        self.assertEqual(result["raw_response"], "ok")
+        self.assertEqual(self.calls, 3)
 
     def test_unparseable_reply_is_retried(self):
         result = self.call(

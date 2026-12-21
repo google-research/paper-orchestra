@@ -40,15 +40,20 @@ class ClaudeRequestError(Exception):
     """A Claude reply that retrying won't fix: a refusal or a cut-off reply."""
 
 
-# The SDK already retries connection errors, 429s and 5xx. Of what is left,
-# these fail the same way every time, so they are raised without a retry.
-_NON_RETRYABLE_ERRORS = (
-    ClaudeRequestError,
-    anthropic.BadRequestError,
-    anthropic.AuthenticationError,
-    anthropic.PermissionDeniedError,
-    anthropic.NotFoundError,
-)
+# HTTP 4xx statuses that can succeed on a later try. The SDK also retries these.
+_RETRYABLE_CLIENT_STATUSES = {408, 409, 429}
+
+
+def _is_retryable(error: Exception) -> bool:
+    """A refusal, a cut-off reply or a 4xx error fails the same way every time."""
+    if isinstance(error, ClaudeRequestError):
+        return False
+    if isinstance(error, anthropic.APIStatusError):
+        return (
+            error.status_code >= 500
+            or error.status_code in _RETRYABLE_CLIENT_STATUSES
+        )
+    return True
 
 _claude_client = None
 _claude_client_lock = threading.Lock()
@@ -140,11 +145,11 @@ def call_claude_with_content(
                 "parsed_response": parsed_response,
             }
 
-        except _NON_RETRYABLE_ERRORS as e:
-            print(f"Error: Claude API call (model={model_name}) failed: {e}")
-            raise
-
         except Exception as e:
+            if not _is_retryable(e):
+                print(f"Error: Claude API call (model={model_name}) failed: {e}")
+                raise
+
             print(
                 f"Warning: Claude API call (model={model_name}) failed on attempt {attempt + 1} of {max_retries}. Error: {e}",
             )
