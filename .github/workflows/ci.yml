@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # Rules are in pyproject.toml: syntax errors and undefined names only.
+      - run: uvx ruff check .
+
+  smoke:
+    name: Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # --locked fails if uv.lock is out of date with pyproject.toml.
+      - run: uv sync --locked
+      - name: Import every module
+        run: |
+          uv run python - <<'PY'
+          import importlib, pathlib
+          for folder in ["methods", "utils", "autoraters", "frontend"]:
+              for path in sorted(pathlib.Path(folder).rglob("*.py")):
+                  if path.name == "app.py":  # the Streamlit page runs on import
+                      continue
+                  importlib.import_module(".".join(path.with_suffix("").parts))
+          print("all modules import")
+          PY
+      - run: uv run paper_writing_cli.py --help
