@@ -17,6 +17,7 @@
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -290,6 +291,32 @@ class RouterTests(unittest.TestCase):
         self.assertTrue(cu.is_claude_model("claude-opus-5-5"))
         self.assertFalse(cu.is_claude_model("gpt-5"))
         self.assertFalse(cu.is_claude_model("gemini-3.1-pro-preview"))
+
+
+class CliTests(unittest.TestCase):
+    def run_cli(self, *extra):
+        import methods.paper_writer as paper_writer
+        import paper_writing_cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "raw", "figures"))
+            open(os.path.join(tmp, "raw", "figures", "a.png"), "wb").close()
+            argv = ["cli", "--raw_materials_dir", os.path.join(tmp, "raw"),
+                    "--latex_template_dir", "templates/cvpr2025",
+                    "--output_dir", os.path.join(tmp, "out"),
+                    "--writer_model_name", CLAUDE, *extra]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(
+                paper_writer, "write_single_paper"
+            ) as write:
+                paper_writing_cli.main()
+        return write.call_args.kwargs
+
+    def test_literature_model_defaults_to_writer(self):
+        self.assertEqual(self.run_cli()["literature_model_name"], CLAUDE)
+
+    def test_literature_model_flag(self):
+        kwargs = self.run_cli("--literature_model_name", "gemini-3.1-pro-preview")
+        self.assertEqual(kwargs["literature_model_name"], "gemini-3.1-pro-preview")
 
 
 if __name__ == "__main__":

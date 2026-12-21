@@ -73,7 +73,8 @@ uv run paper_writing_cli.py \
 *   `--latex_template_dir`: (Required) Directory containing the LaTeX template (e.g., `templates/cvpr2025`).
 *   `--output_dir`: Directory to output the generated paper. If not specified, an automatic folder with a timestamp is created.
 *   `--use_plotting`: Enable the plotting agent workflow to generate figures from code (Default: `False`).
-*   `--writer_model_name`: LLM for writer and literature agents.
+*   `--writer_model_name`: LLM for the outline, literature writing and section writing agents.
+*   `--literature_model_name`: LLM that writes the Introduction and Related Work from the found papers (default: the writer model). The paper search itself always uses `gemini-3-flash-preview` with Google Search, so a Gemini key is always needed.
 *   `--reflection_model_name`: LLM for reflection agents.
 
 ### Interactive Demo
