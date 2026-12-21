@@ -1,0 +1,25 @@
+[project]
+name = "paper-orchestra"
+version = "0.1.0"
+description = "A multi-agent framework for automated AI research paper writing."
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "google-genai>=3.12.0",
+    "joblib>=1.6.0",
+    "json-repair>=0.64.10",
+    "matplotlib>=3.11.2",
+    "numpy>=2.4.6",
+    "openai>=3.74.1",
+    "opencv-python>=5.1.0.95",
+    "pydantic>=2.14.4",
+    "pymupdf>=2.3",
+    "pymupdf4llm>=2.3",
+    "pyopenssl>=26.5.1",
+    "pypdf>=7.4.2",
+    "python-dotenv>=1.2.4",
+    "requests>=2.34.2",
+    "rich>=15.0.0",
+    "streamlit>=1.68.0",
+    "thefuzz>=0.22.1",
+    "tqdm>=4.70.2",
+]
