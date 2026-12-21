@@ -31,9 +31,11 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
     # You need to specify related keys if you want to use the model
     # For example, if you want to use Gemini models, you need to specify either VERTEX_AI_PROJECT and VERTEX_AI_LOCATION, or GEMINI_API_KEY
     # If you want to use OpenAI models, you need to specify OPENAI_API_KEY
+    # If you want to use Claude models (any model name containing "claude"), set CLAUDE_TOKEN to your Anthropic API key
     
     SEMANTIC_SCHOLAR_API_KEY=your_semantic_scholar_api_key
     OPENAI_API_KEY=your_openai_api_key
+    CLAUDE_TOKEN=your_anthropic_api_key
     VERTEX_AI_PROJECT=your_vertex_ai_project
     VERTEX_AI_LOCATION=your_vertex_ai_location
     GEMINI_API_KEY=your_gemini_api_key

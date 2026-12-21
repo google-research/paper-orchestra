@@ -21,8 +21,8 @@ jobs:
       # Rules are in pyproject.toml: syntax errors and undefined names only.
       - run: uvx ruff check .
 
-  smoke:
-    name: Smoke Test
+  test:
+    name: Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,3 +43,5 @@ jobs:
           print("all modules import")
           PY
       - run: uv run paper_writing_cli.py --help
+      # Offline: every LLM call is mocked.
+      - run: uv run python -m unittest discover -s tests
