@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+cd "$(dirname "$0")/.." || exit 1
+
 PAPER_ID="cvpr2025_0b62029e18" # Switch this to the paper id you want to write
 
 PYTHONUNBUFFERED=1 nohup uv run paper_writing_cli.py \
@@ -20,4 +22,5 @@ PYTHONUNBUFFERED=1 nohup uv run paper_writing_cli.py \
 --output_dir ./paper_output_${PAPER_ID} \
 --use_plotting true \
 > ./paper_writing_${PAPER_ID}.log 2>&1 &
+
 

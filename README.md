@@ -8,7 +8,7 @@ PaperOrchestra is a multi-agent framework for automated AI research paper writin
 Acting like an orchestrated team of specialized agents, it handles outline generation, literature review, section writing, content refinement, and plotting to close the gap between raw research materials and submission ready papers.
 
 <div align="center">
-  <img src="assets/overview.png" alt="PaperOrchestra Overview" width="90%"/>
+  <img src=".github/assets/overview.png" alt="PaperOrchestra Overview" width="90%"/>
 </div>
 
 ## Key Features
@@ -54,7 +54,7 @@ You can run the paper generation pipeline using the provided bash script or dire
 
 ### Using the Bash Script
 ```bash
-./paper_writing_cli.sh
+./scripts/paper_writing_cli.sh
 ```
 
 ### Using the Python CLI directly
