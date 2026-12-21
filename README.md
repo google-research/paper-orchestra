@@ -20,11 +20,9 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
 
 ## Installation
 
-1.  **Environment Setup**: The project relies on a Conda environment named `paper_orchestra`. You can set up a similar environment with Python 3.11 and install the required dependencies.
+1.  **Environment Setup**: The project uses [uv](https://docs.astral.sh/uv/) to manage Python 3.11 and the dependencies. Install uv, then run this command from the project root. It creates `.venv/` from `pyproject.toml` and `uv.lock`.
     ```bash
-    conda create -n paper_orchestra python=3.11
-    conda activate paper_orchestra
-    pip install -r requirements.txt
+    uv sync
     ```
 
 2.  **Environment Variables**: Create a `.env` file in the root of the project and add your API keys:
@@ -61,7 +59,7 @@ You can run the paper generation pipeline using the provided bash script or dire
 
 ### Using the Python CLI directly
 ```bash
-python paper_writing_cli.py \
+uv run paper_writing_cli.py \
   --raw_materials_dir /path_to_your_raw_materials/ \
   --latex_template_dir /path_to_your_latex_template/ \
   --output_dir /path_to_your_output_folder/ \
