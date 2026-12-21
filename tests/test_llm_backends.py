@@ -26,6 +26,7 @@ import anthropic
 import httpx2
 import matplotlib
 import pymupdf
+from google.genai import types
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -115,6 +116,21 @@ class ClaudeRequestTests(unittest.TestCase):
     def test_no_fallbacks_for_other_models(self):
         lb.call_llm_with_text_prompt("hi", "claude-sonnet-4-6")
         self.assertNotIn("fallbacks", self.last_body())
+
+    def test_contents_with_mislabelled_image_and_pdf(self):
+        lb.call_llm_with_contents(
+            [
+                "plain string",
+                types.Part.from_text(text="part"),
+                types.Part.from_bytes(data=_png_bytes(), mime_type="image/jpeg"),
+                types.Part.from_bytes(data=_pdf_bytes(), mime_type="application/pdf"),
+            ],
+            CLAUDE,
+        )
+        content = self.last_body()["messages"][0]["content"]
+        self.assertEqual([c["type"] for c in content], ["text", "text", "image", "document"])
+        self.assertEqual(content[0]["text"], "plain string")
+        self.assertEqual(content[2]["source"]["media_type"], "image/png")
 
     def test_images_and_pdf_from_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -236,6 +252,35 @@ class ClaudeRetryTests(unittest.TestCase):
 
 
 class RouterTests(unittest.TestCase):
+    def test_gemini_gets_contents_unchanged(self):
+        contents = ["x", types.Part.from_text(text="y")]
+        with mock.patch.object(lb, "call_gemini_with_contents", return_value={}) as gemini:
+            lb.call_llm_with_contents(
+                contents, "gemini-3.1-pro-preview", generation_configs={"temperature": 0.5}
+            )
+        kwargs = gemini.call_args.kwargs
+        self.assertIs(kwargs["contents"], contents)
+        self.assertEqual(kwargs["generation_configs"], {"temperature": 0.5})
+        self.assertIs(kwargs["result_parsing_func"], lb.parse_gemini_json_results)
+
+    def test_openai_gets_images_and_pdf_text(self):
+        with mock.patch.object(lb, "call_openai_models_with_content", return_value={}) as openai:
+            lb.call_llm_with_contents(
+                [
+                    types.Part.from_bytes(data=_pdf_bytes("findings " * 30), mime_type="application/pdf"),
+                    types.Part.from_bytes(data=_png_bytes(), mime_type="image/png"),
+                    "task",
+                ],
+                "gpt-5",
+                generation_configs={"system_instruction": "S", "temperature": 0.2},
+            )
+        kwargs = openai.call_args.kwargs
+        content = kwargs["content"]
+        self.assertIn("findings", content[0]["text"])
+        self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+        self.assertEqual(content[2], {"type": "text", "text": "task"})
+        self.assertEqual(kwargs["system_prompt"], "S")
+
     def test_claude_detection(self):
         self.assertTrue(cu.is_claude_model("claude-opus-5-5"))
         self.assertFalse(cu.is_claude_model("gpt-5"))
