@@ -19,12 +19,10 @@ import base64
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from google.genai import types
 import pymupdf  # type: ignore
 
 from utils.pdf_utils import load_paper
-from utils.llm_backend_utils import get_llm_parser
-from utils.gemini_utils import call_gemini_with_contents
+from utils.llm_backend_utils import get_llm_parser, call_llm_with_contents
 from utils.openai_utils import call_openai_models_with_content
 from autoraters.prompts.sxs_quality_prompts import sxs_paper_quality_system_prompt
 
@@ -105,20 +103,33 @@ def rate_sxs_paper_quality(
                     system_prompt=sxs_paper_quality_system_prompt,
                 )
             else:
-                # Setup Gemini
                 with open(paper1_path, "rb") as f1, open(paper2_path, "rb") as f2:
-                    pdf1_bytes = f1.read()
-                    pdf2_bytes = f2.read()
+                    pdf1_b64 = base64.b64encode(f1.read()).decode("utf-8")
+                    pdf2_b64 = base64.b64encode(f2.read()).decode("utf-8")
 
                 contents = [
-                    types.Part.from_text(text="Paper 1:"),
-                    types.Part.from_bytes(data=pdf1_bytes, mime_type="application/pdf"),
-                    types.Part.from_text(text="\n\nPaper 2:"),
-                    types.Part.from_bytes(data=pdf2_bytes, mime_type="application/pdf"),
-                    types.Part.from_text(text="\n\n" + prompt_text),
+                    {"type": "text", "text": "Paper 1:"},
+                    {
+                        "type": "document",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "application/pdf",
+                            "data": pdf1_b64,
+                        },
+                    },
+                    {"type": "text", "text": "\n\nPaper 2:"},
+                    {
+                        "type": "document",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "application/pdf",
+                            "data": pdf2_b64,
+                        },
+                    },
+                    {"type": "text", "text": "\n\n" + prompt_text},
                 ]
 
-                response_dict = call_gemini_with_contents(
+                response_dict = call_llm_with_contents(
                     contents=contents,
                     model_name=model_name,
                     result_parsing_func=get_llm_parser(model_name, return_json=True),

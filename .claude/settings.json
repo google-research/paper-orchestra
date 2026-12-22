@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python paper_writing_cli.py*)",
+      "Bash(pip install*)",
+      "Bash(pip install -r requirements.txt)",
+      "Bash(pytest tests/*)",
+      "Bash(python tests/smoke_claude_code.py)",
+      "Bash(python verify_static.py)"
+    ],
+    "deny": []
+  }
+}

@@ -20,12 +20,16 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional, Dict
 from pydantic import BaseModel
-from google.genai import types  # type: ignore
 
 from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
-from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
+from utils.llm_backend_utils import (
+    call_llm_with_contents,
+    call_llm_with_tools,
+    parse_latex_results,
+    _get_fast_model,
+)
 from utils.scholar_utils import s2_title_search
 
 
@@ -76,6 +80,8 @@ class HybridLiteratureAgent:
         os.makedirs(output_dir, exist_ok=True)
 
         self.model_name = model_name
+        # Use a faster/cheaper model for the high-volume discovery phase
+        self.discovery_model_name = _get_fast_model(model_name)
         self.max_workers = max_workers
         self.context_paths = {
             "idea.md": idea_path,
@@ -84,13 +90,11 @@ class HybridLiteratureAgent:
             "conference_guidelines.md": conference_guidelines_path,
         }
         self.context_files = self._load_context_files()
-        self.google_search_tool = types.Tool(google_search=types.GoogleSearch())
 
         self.registry_lock = threading.Lock()
         self.print_lock = threading.Lock()
 
     def _safe_print(self, message: str):
-        """Thread-safe printing to prevent garbled output."""
         with self.print_lock:
             print(message)
 
@@ -160,7 +164,6 @@ class HybridLiteratureAgent:
     def _execute_tasks_in_parallel(
         self, tasks, outline, registry, processed_tasks_set, cutoff_date
     ):
-        """Run a batch of search tasks concurrently."""
         active_tasks = []
         for task in tasks:
             task_id = f"{task['section']}:{task['focus']}"
@@ -172,13 +175,13 @@ class HybridLiteratureAgent:
         if not active_tasks:
             return
 
-        self._safe_print(f"   🔎 Phase 1a: Google Candidates Discovery (MaxPool=10)...")
+        self._safe_print(f"   🔎 Phase 1a: Web Search Candidates Discovery (MaxPool=10)...")
         all_candidates_with_tasks = []
 
-        with ThreadPoolExecutor(max_workers=10) as executor:  # Fast for Google Search!
+        with ThreadPoolExecutor(max_workers=10) as executor:
             future_to_task = {
                 executor.submit(
-                    self._process_search_task_google, task, outline, cutoff_date
+                    self._process_search_task, task, outline, cutoff_date
                 ): task
                 for task in active_tasks
             }
@@ -193,7 +196,7 @@ class HybridLiteratureAgent:
                             )
                 except Exception as exc:
                     self._safe_print(
-                        f"      ❌ Google Search failed for '{task['focus'][:20]}...': {exc}"
+                        f"      ❌ Search failed for '{task['focus'][:20]}...': {exc}"
                     )
 
         self._safe_print(
@@ -202,7 +205,6 @@ class HybridLiteratureAgent:
         import time
 
         for item in all_candidates_with_tasks:
-            # wait 1s per query to avoid SS rate limits!
             time.sleep(1.0)
             self._enrich_and_register_paper(
                 item["cand"], item["task"], registry, cutoff_date
@@ -212,7 +214,6 @@ class HybridLiteratureAgent:
         tasks = []
         plan = outline.get("intro_related_work_plan", {})
 
-        # 1. Introduction Macro-Tasks
         intro_strat = plan.get("introduction_strategy", {})
         for direction in intro_strat.get("search_directions", []):
             tasks.append(
@@ -224,7 +225,6 @@ class HybridLiteratureAgent:
                 }
             )
 
-        # 2. Related Work Micro-Tasks
         rw_strat = plan.get("related_work_strategy", {})
         for sub in rw_strat.get("subsections", []):
             queries = sub.get("limitation_search_queries", [])
@@ -232,7 +232,6 @@ class HybridLiteratureAgent:
                 queries = [
                     f"{sub.get('subsection_title', '')} {sub.get('methodology_cluster', '')}"
                 ]
-
             for q in queries:
                 tasks.append(
                     {
@@ -243,7 +242,6 @@ class HybridLiteratureAgent:
                     }
                 )
 
-        # 3. Targeted Tasks (Must-Haves from Section Plan)
         blueprint = outline.get("section_plan", [])
         for section in blueprint:
             section_title = section.get("section_title", "Unknown Section")
@@ -251,7 +249,6 @@ class HybridLiteratureAgent:
                 sub_title = subsection.get("subsection_title", "General")
                 bullets = subsection.get("content_bullets", [])
                 context_str = " ".join(bullets)
-
                 hints = subsection.get("citation_hints", [])
                 for hint in hints:
                     tasks.append(
@@ -268,7 +265,6 @@ class HybridLiteratureAgent:
     def _inject_citations_into_outline(
         self, outline: Dict, registry: Dict[str, PaperData]
     ) -> Dict:
-        # Group keys by section name
         section_to_keys = {}
         for p in registry.values():
             sec = p.found_in_section
@@ -278,18 +274,15 @@ class HybridLiteratureAgent:
 
         plan = outline.get("intro_related_work_plan", {})
 
-        # Introduction
         intro_strat = plan.get("introduction_strategy", {})
         intro_keys = section_to_keys.get("Introduction", [])
         intro_strat["citation_candidates"] = list(set(intro_keys))
 
-        # Related Work
         rw_strat = plan.get("related_work_strategy", {})
         for sub in rw_strat.get("subsections", []):
             key = f"Related Work: {sub.get('subsection_title', 'General')}"
             sub["citation_candidates"] = section_to_keys.get(key, [])
 
-        # Other Sections
         blueprint = outline.get("section_plan", [])
         for section in blueprint:
             section_title = section.get("section_title", "Unknown Section")
@@ -302,7 +295,7 @@ class HybridLiteratureAgent:
 
         return outline
 
-    def _process_search_task_google(self, task, outline, cutoff_date) -> list:
+    def _process_search_task(self, task, outline, cutoff_date) -> list:
         if task.get("search_type") == "targeted":
             self._safe_print(
                 f"   🎯 Targeted Search [{task['section']}]: '{task['focus']}'"
@@ -319,7 +312,7 @@ class HybridLiteratureAgent:
                 if candidates:
                     return candidates
                 retry_count += 1
-            except Exception as e:
+            except Exception:
                 retry_count += 1
         return []
 
@@ -379,7 +372,7 @@ class HybridLiteratureAgent:
                         self._safe_print(
                             f"      -> 📚 Added enriched paper: {full_obj.title}"
                         )
-        except Exception as e:
+        except Exception:
             pass
 
     def _is_paper_allowed(self, s2_data: Dict, cutoff_date_str: str) -> bool:
@@ -398,7 +391,7 @@ class HybridLiteratureAgent:
                 p_y = p_parts[0]
                 p_m = p_parts[1] if len(p_parts) > 1 else None
                 p_d = p_parts[2] if len(p_parts) > 2 else None
-            except:
+            except Exception:
                 pass
 
         if p_y is None and s2_data.get("year"):
@@ -432,12 +425,12 @@ class HybridLiteratureAgent:
         if task.get("search_type") == "targeted":
             prompt = f"""
             Identify the SPECIFIC academic paper described by this hint: "{task['focus']}".
-            
+
             CONTEXT: {task['context']}
             CUTOFF DATE: Published BEFORE {cutoff_date}
-            
+
             INSTRUCTIONS:
-            1. Use Google Search to find the EXACT title and year of this paper.
+            1. Use web search to find the EXACT title and year of this paper.
             2. If the hint refers to a dataset, model architecture, or baseline (e.g., "research paper introducing..."), you MUST find the primary, original paper that introduced it.
             3. Return EXACTLY 1 candidate paper that matches best.
 
@@ -447,27 +440,27 @@ class HybridLiteratureAgent:
         else:
             prompt = f"""
             Find 10-15 highly relevant, influential academic papers matching the search task. Do not force results; only return strictly relevant papers.
-            
+
             SEARCH TASK: {task['focus']}
             CONTEXT FOR TASK: {task['context']}
             BROADER PROJECT PROBLEM: {core_problem}
             CUTOFF DATE: Published BEFORE {cutoff_date}
-            
+
             INSTRUCTIONS:
-            1. Use Google Search to find REAL papers (ArXiv, CVPR, NeurIPS, ICML, ICLR, etc.).
+            1. Use web search to find REAL papers (ArXiv, CVPR, NeurIPS, ICML, ICLR, etc.).
             2. Only return papers published in top-tier conferences or journals, or highly-cited works, or the exact state-of-the-art relevant to the task.
 
             YOU MUST return the results in json format (```json content```) following this schema:
             {DiscoveryResult.model_json_schema()}
             """
 
-        response_dict = call_gemini_with_contents(
-            model_name="gemini-3-flash-preview",
-            contents=[prompt],
+        response_dict = call_llm_with_tools(
+            prompt=prompt,
+            model_name=self.discovery_model_name,
             generation_configs={
-                "tools": [self.google_search_tool],
                 "temperature": 0.1 if task.get("search_type") == "targeted" else 0.4,
             },
+            web_search=True,
         )
 
         if response_dict["parsed_response"]:
@@ -496,11 +489,14 @@ class HybridLiteratureAgent:
         )
 
         user_prompt = "Generate the LaTeX for Introduction and Related Work sections."
-        response_dict = call_gemini_with_contents(
+        response_dict = call_llm_with_contents(
+            contents=[
+                {"type": "text", "text": user_prompt},
+                {"type": "text", "text": json.dumps(context_payload)},
+            ],
             model_name=self.model_name,
-            contents=[user_prompt, json.dumps(context_payload)],
             generation_configs={"system_instruction": writer_system_prompt},
-            result_parsing_func=parse_gemini_latex_results,
+            result_parsing_func=parse_latex_results,
         )
         return response_dict["parsed_response"]
 
@@ -517,21 +513,8 @@ class HybridLiteratureAgent:
         clean_title_str = re.sub(r"[^a-zA-Z0-9\s]", "", title.lower())
         words = clean_title_str.split()
         stopwords = {
-            "the",
-            "a",
-            "an",
-            "in",
-            "on",
-            "at",
-            "for",
-            "to",
-            "of",
-            "and",
-            "is",
-            "are",
-            "with",
-            "by",
-            "study",
+            "the", "a", "an", "in", "on", "at", "for", "to", "of", "and",
+            "is", "are", "with", "by", "study",
         }
         meaningful = [w.capitalize() for w in words if w not in stopwords]
         title_part = "".join(meaningful[:2]) if meaningful else "Paper"
