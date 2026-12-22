@@ -5,3 +5,6 @@
 datasets/*
 paper_output*
 *.zip
+.venv/
+__pycache__/
+.ruff_cache/
