@@ -52,7 +52,12 @@ def main():
     parser.add_argument(
         "--writer_model_name",
         default="gemini-3.1-pro-preview",
-        help="LLM for writer and literature agents.",
+        help="LLM for the outline, literature writing and section writing agents.",
+    )
+    parser.add_argument(
+        "--literature_model_name",
+        default=None,
+        help="LLM that writes the Introduction and Related Work from the found papers. Default: the writer model. The paper search itself always uses gemini-3-flash-preview with Google Search.",
     )
     parser.add_argument(
         "--reflection_model_name",
@@ -88,6 +93,9 @@ def main():
     )
 
     args = parser.parse_args()
+
+    if args.literature_model_name is None:
+        args.literature_model_name = args.writer_model_name
 
     if args.research_cutoff is None:
         args.research_cutoff = datetime.now().strftime("%Y-%m")
@@ -149,6 +157,7 @@ def main():
             experimental_log_filename=args.experimental_log_filename,
             writer_model_name=args.writer_model_name,
             reflection_model_name=args.reflection_model_name,
+            literature_model_name=args.literature_model_name,
             plotting_model_name=args.plotting_model_name,
             image_model_name=args.image_model_name,
             research_cutoff=args.research_cutoff,
@@ -168,6 +177,7 @@ def main():
             experimental_log_filename=args.experimental_log_filename,
             writer_model_name=args.writer_model_name,
             reflection_model_name=args.reflection_model_name,
+            literature_model_name=args.literature_model_name,
             research_cutoff=args.research_cutoff,
         )
 
