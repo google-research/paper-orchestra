@@ -40,6 +40,7 @@ def write_single_paper(
     experimental_log_filename="experimental_log.md",
     writer_model_name: str = "gemini-3.1-pro-preview",
     reflection_model_name: str = "gemini-3.1-pro-preview",
+    literature_model_name: str = "gemini-3.1-pro-preview",
     plotting_model_name: str = "gemini-3.1-pro-preview",
     image_model_name: str = "gemini-3-pro-image-preview",
     research_cutoff: str = "2024-11",
@@ -122,7 +123,7 @@ def write_single_paper(
                     latex_template_path=latex_template_path,
                     conference_guidelines_path=guidelines_path,
                     output_dir=literature_agent_output_dir,
-                    model_name=writer_model_name,
+                    model_name=literature_model_name,
                     max_workers=3,
                 )
                 literature_agent.run(

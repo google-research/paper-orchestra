@@ -1,0 +1,49 @@
+name: Release Please
+
+# Opens and updates a release PR from the Conventional Commits on main.
+# Merging that PR bumps the version (semver) in pyproject.toml and uv.lock,
+# updates CHANGELOG.md and tags vX.Y.Z.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the release commit, tags and the uv.lock update
+      pull-requests: write # open and update the release PR
+    steps:
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        id: release
+        with:
+          # A PR opened with GITHUB_TOKEN does not trigger other workflows, so CI would not run on
+          # the release PR. Add a RELEASE_PLEASE_TOKEN secret (fine-grained PAT or app token with
+          # contents + pull-requests write on this repo) to get CI on it.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: .github/release-please-config.json
+          manifest-file: .github/release-please-manifest.json
+
+      # uv.lock records the project version, so it must change with pyproject.toml.
+      # Keeps the credentials: the step below pushes the updated uv.lock.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
+        if: steps.release.outputs.pr
+        with:
+          ref: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.release.outputs.pr
+      - name: Update uv.lock on the release PR
+        if: steps.release.outputs.pr
+        run: |
+          uv lock
+          if ! git diff --quiet uv.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore: update uv.lock" uv.lock
+            git push
+          fi

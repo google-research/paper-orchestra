@@ -51,7 +51,7 @@ def rate_sxs_lit_review(
                     if isinstance(response_dict, dict)
                     else response_dict
                 )
-            elif "gpt" in model_name:
+            else:  # OpenAI and Claude models do not take a temperature
                 response_dict = call_llm_with_text_prompt(
                     prompt=prompt,
                     model_name=model_name,

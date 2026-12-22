@@ -8,7 +8,7 @@ PaperOrchestra is a multi-agent framework for automated AI research paper writin
 Acting like an orchestrated team of specialized agents, it handles outline generation, literature review, section writing, content refinement, and plotting to close the gap between raw research materials and submission ready papers.
 
 <div align="center">
-  <img src="assets/overview.png" alt="PaperOrchestra Overview" width="90%"/>
+  <img src=".github/assets/overview.png" alt="PaperOrchestra Overview" width="90%"/>
 </div>
 
 ## Key Features
@@ -20,11 +20,9 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
 
 ## Installation
 
-1.  **Environment Setup**: The project relies on a Conda environment named `paper_orchestra`. You can set up a similar environment with Python 3.11 and install the required dependencies.
+1.  **Environment Setup**: The project uses [uv](https://docs.astral.sh/uv/) to manage Python 3.11 and the dependencies. Install uv, then run this command from the project root. It creates `.venv/` from `pyproject.toml` and `uv.lock`.
     ```bash
-    conda create -n paper_orchestra python=3.11
-    conda activate paper_orchestra
-    pip install -r requirements.txt
+    uv sync
     ```
 
 2.  **Environment Variables**: Create a `.env` file in the root of the project and add your API keys:
@@ -33,9 +31,11 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
     # You need to specify related keys if you want to use the model
     # For example, if you want to use Gemini models, you need to specify either VERTEX_AI_PROJECT and VERTEX_AI_LOCATION, or GEMINI_API_KEY
     # If you want to use OpenAI models, you need to specify OPENAI_API_KEY
+    # If you want to use Claude models (any model name containing "claude"), set CLAUDE_TOKEN to your Anthropic API key
     
     SEMANTIC_SCHOLAR_API_KEY=your_semantic_scholar_api_key
     OPENAI_API_KEY=your_openai_api_key
+    CLAUDE_TOKEN=your_anthropic_api_key
     VERTEX_AI_PROJECT=your_vertex_ai_project
     VERTEX_AI_LOCATION=your_vertex_ai_location
     GEMINI_API_KEY=your_gemini_api_key
@@ -56,12 +56,12 @@ You can run the paper generation pipeline using the provided bash script or dire
 
 ### Using the Bash Script
 ```bash
-./paper_writing_cli.sh
+./scripts/paper_writing_cli.sh
 ```
 
 ### Using the Python CLI directly
 ```bash
-python paper_writing_cli.py \
+uv run paper_writing_cli.py \
   --raw_materials_dir /path_to_your_raw_materials/ \
   --latex_template_dir /path_to_your_latex_template/ \
   --output_dir /path_to_your_output_folder/ \
@@ -73,7 +73,8 @@ python paper_writing_cli.py \
 *   `--latex_template_dir`: (Required) Directory containing the LaTeX template (e.g., `templates/cvpr2025`).
 *   `--output_dir`: Directory to output the generated paper. If not specified, an automatic folder with a timestamp is created.
 *   `--use_plotting`: Enable the plotting agent workflow to generate figures from code (Default: `False`).
-*   `--writer_model_name`: LLM for writer and literature agents.
+*   `--writer_model_name`: LLM for the outline, literature writing and section writing agents.
+*   `--literature_model_name`: LLM that writes the Introduction and Related Work from the found papers (default: the writer model). The paper search itself always uses `gemini-3-flash-preview` with Google Search, so a Gemini key is always needed.
 *   `--reflection_model_name`: LLM for reflection agents.
 
 ### Interactive Demo
