@@ -38,6 +38,8 @@ def write_single_paper(
     writer_model_name: str = "gemini-3.1-pro-preview",
     reflection_model_name: str = "gemini-3.1-pro-preview",
     research_cutoff: str = "2024-11",
+    domain: str = "ai",
+    free_tier: bool = False,
 ):
     latex_writeup_dir = osp.join(base_dir, "latex_writeup")
     pdf_file = osp.join(base_dir, "final_paper.pdf")
@@ -91,7 +93,9 @@ def write_single_paper(
             ###############################################################################################
             # Step 1: Call outline agent
             outline_agent = OutlineAgent(
-                model_name=writer_model_name, cutoff_date=research_cutoff
+                model_name=writer_model_name,
+                cutoff_date=research_cutoff,
+                domain=domain,
             )
             outline_file_path = osp.join(base_dir, "outline.json")
             outline_agent.run(
@@ -113,6 +117,7 @@ def write_single_paper(
                 output_dir=literature_agent_output_dir,
                 model_name=writer_model_name,
                 max_workers=3,
+                domain=domain,
             )
             literature_agent.run(
                 outline_path=outline_file_path,
@@ -145,6 +150,7 @@ def write_single_paper(
                 figures_info_path=osp.join(figures_dir, "info.json"),
                 guidelines_path=guidelines_path,
                 model_name=writer_model_name,
+                domain=domain,
             )
             raw_draft_tex_path = osp.join(latex_writeup_dir, "raw_draft_paper.tex")
             section_writing_agent.run(output_path=raw_draft_tex_path)
@@ -169,8 +175,12 @@ def write_single_paper(
                 citation_map_path=citation_map_path,
                 guidelines_path=guidelines_path,
                 model_name=reflection_model_name,
-                max_reflections=3,
+                # Free tier: fewer review/revision rounds to stay within the
+                # daily request quota.
+                max_reflections=1 if free_tier else 3,
+                num_review_ensemble=1 if free_tier else 3,
                 work_dir=content_refinement_workdir,
+                domain=domain,
             )
             content_refinment_agent_output_pdf_path = content_refinement_agent.run(
                 texfile_path=raw_draft_tex_path
