@@ -27,6 +27,10 @@ from utils.gemini_utils import (
     call_gemini_with_contents,
     generate_image_with_gemini,
 )
+from utils.common_utils import (
+    get_image_mime_type,
+    get_image_mime_type_from_bytes,
+)
 
 cur_dir = os.path.dirname(os.path.realpath(__file__))
 PB_DIR = os.path.join(cur_dir, "../../PaperBanana")
@@ -433,10 +437,12 @@ def generate_figure_caption(
     }
 
     if base64_image and len(base64_image) > 100:
+        image_bytes = base64.b64decode(base64_image)
         contents = [
             types.Part.from_text(text=prompt),
             types.Part.from_bytes(
-                data=base64.b64decode(base64_image), mime_type="image/jpeg"
+                data=image_bytes,
+                mime_type=get_image_mime_type_from_bytes(image_bytes),
             ),
         ]
         response_dict = call_gemini_with_contents(
@@ -503,12 +509,13 @@ def predict_figure_content(
         )
         if os.path.exists(image_path):
             with open(image_path, "rb") as f:
-                ref_image_base64 = base64.b64encode(f.read()).decode("utf-8")
-                contents.append(
-                    types.Part.from_bytes(
-                        data=base64.b64decode(ref_image_base64), mime_type="image/jpeg"
-                    )
+                ref_image_bytes = f.read()
+            contents.append(
+                types.Part.from_bytes(
+                    data=ref_image_bytes,
+                    mime_type=get_image_mime_type(image_path, default="image/jpeg"),
                 )
+            )
 
         user_prompt = ""
 
@@ -600,9 +607,11 @@ def critique_and_revise_figure(
     ]
 
     if base64_image and len(base64_image) > 100:
+        image_bytes = base64.b64decode(base64_image)
         contents.append(
             types.Part.from_bytes(
-                data=base64.b64decode(base64_image), mime_type="image/jpeg"
+                data=image_bytes,
+                mime_type=get_image_mime_type_from_bytes(image_bytes),
             )
         )
     else:

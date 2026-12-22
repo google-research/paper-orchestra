@@ -68,3 +68,22 @@ def get_image_mime_type(image_path: str, default: str = "image/png") -> str:
     """Returns the MIME type for an image based on its file extension, with a customizable default type."""
     extension = osp.splitext(image_path)[1].lower()
     return _IMAGE_EXTENSION_MIME_TYPES.get(extension, default)
+
+
+# Map image signatures (magic bytes) to their MIME types.
+_IMAGE_SIGNATURE_MIME_TYPES = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+)
+
+
+def get_image_mime_type_from_bytes(image_data: bytes) -> str:
+    """Returns the MIME type for an image based on its signature, defaulting to image/jpeg."""
+    for signature, mime_type in _IMAGE_SIGNATURE_MIME_TYPES:
+        if image_data.startswith(signature):
+            return mime_type
+    if image_data[:4] == b"RIFF" and image_data[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/jpeg"
