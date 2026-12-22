@@ -398,7 +398,7 @@ class HybridLiteratureAgent:
                 p_y = p_parts[0]
                 p_m = p_parts[1] if len(p_parts) > 1 else None
                 p_d = p_parts[2] if len(p_parts) > 2 else None
-            except:
+            except Exception:
                 pass
 
         if p_y is None and s2_data.get("year"):

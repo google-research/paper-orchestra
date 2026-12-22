@@ -61,7 +61,7 @@ def has_blacklist_words(text: str):
 
 def parse_sections(json_data, output_folder=""):
     if not output_folder:
-        output_folder = os.path.dirname(json_data)
+        output_folder = os.path.dirname(json_data) if isinstance(json_data, (str, os.PathLike)) else "."
 
     output_path = os.path.join(output_folder, "paper_sections.json")
     section_results = []
@@ -260,7 +260,7 @@ def pdf_to_grid_images(pdf_path, output_dir, scale=2.0):
     mat = pymupdf.Matrix(scale, scale)
     pixmaps = []
     for page in doc:
-        pix = page.get_pixmap(matrix=mat)
+        pix = page.get_pixmap(matrix=mat, colorspace=pymupdf.csRGB, alpha=False)
         pixmaps.append(pix)
 
     grid_image_paths = []
@@ -275,13 +275,24 @@ def pdf_to_grid_images(pdf_path, output_dir, scale=2.0):
             )
             img_list.append(img)
 
-        while len(img_list) < 4:
-            ref_img = img_list[0]
-            white_img = np.ones_like(ref_img) * 255
-            img_list.append(white_img)
+        max_h = max(img.shape[0] for img in img_list)
+        max_w = max(img.shape[1] for img in img_list)
+        channels = img_list[0].shape[2]
+        padded_list = []
+        for img in img_list:
+            if img.shape[0] != max_h or img.shape[1] != max_w:
+                canvas = np.full((max_h, max_w, channels), 255, dtype=np.uint8)
+                canvas[: img.shape[0], : img.shape[1], :] = img
+                padded_list.append(canvas)
+            else:
+                padded_list.append(img)
 
-        row1 = np.hstack((img_list[0], img_list[1]))
-        row2 = np.hstack((img_list[2], img_list[3]))
+        while len(padded_list) < 4:
+            white_img = np.full((max_h, max_w, channels), 255, dtype=np.uint8)
+            padded_list.append(white_img)
+
+        row1 = np.hstack((padded_list[0], padded_list[1]))
+        row2 = np.hstack((padded_list[2], padded_list[3]))
         grid = np.vstack((row1, row2))
 
         grid_path = os.path.join(output_dir, f"grid_{i//4 + 1}.png")
