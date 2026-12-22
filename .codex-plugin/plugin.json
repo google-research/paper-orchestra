@@ -1,0 +1,40 @@
+{
+  "name": "paper-orchestra",
+  "version": "0.1.0",
+  "description": "Multi-agent framework that turns research ideas and experimental logs into submission-ready LaTeX papers.",
+  "author": {
+    "name": "Google Cloud AI Research",
+    "url": "https://github.com/google-research/paper-orchestra"
+  },
+  "homepage": "https://yiwen-song.github.io/paper_orchestra/",
+  "repository": "https://github.com/google-research/paper-orchestra",
+  "license": "Apache-2.0",
+  "keywords": [
+    "paper-orchestra",
+    "research",
+    "latex",
+    "multi-agent",
+    "literature-review",
+    "scientific-writing"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "PaperOrchestra",
+    "shortDescription": "Generate submission-ready AI research papers from ideas and logs.",
+    "longDescription": "PaperOrchestra orchestrates specialized agents (outline, literature review, section writing, content refinement, and optional plotting) to transform unconstrained pre-writing materials into LaTeX manuscripts for conference templates such as CVPR 2025 and ICLR 2025. Use these skills to set up the environment, prepare raw materials, run the CLI or Streamlit demo, add templates, and run autoraters.",
+    "developerName": "Google Cloud AI Research",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://yiwen-song.github.io/paper_orchestra/",
+    "logo": "./assets/logo.png",
+    "brandColor": "#1e293b",
+    "defaultPrompt": [
+      "Set up PaperOrchestra and configure API keys for Gemini.",
+      "Prepare raw materials and generate a CVPR 2025 paper with plotting enabled.",
+      "Launch the Streamlit demo and explain how to stop orphaned paper_writing_cli processes."
+    ]
+  }
+}

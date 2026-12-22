@@ -80,12 +80,17 @@ python paper_writing_cli.py \
 
 We provide an interactive Streamlit demo for the paper generation pipeline. For instructions on how to run and use it, please refer to the [README.md](frontend/README.md) in the `frontend` directory.
 
+## Agent skills / plugin
+
+This repository ships an agent-skills marketplace entry under `.agents/plugins/marketplace.json`, with concrete skills in `skills/`. Any agent that can load a local skills/plugin marketplace can install from this repo root (the plugin source path is `./`). Codex reads `.codex-plugin/plugin.json`; Claude Code reads `.claude-plugin/plugin.json` (and the companion marketplace listing). After install, use the skills for setup, raw materials, CLI generation, templates, the Streamlit demo, and autoraters.
+
 ## Project Structure
 
 *   `autoraters/`: Contains scripts for automated evaluation.
 *   `methods/`: Core logic for agents and pipeline execution.
 *   `templates/`: LaTeX templates for target conferences, you can add your own template by creating a new subfolder under this directory.
 *   `utils/`: Utility functions for API calls, PDF handling, etc.
+*   `skills/`: Agent skills for installing and operating PaperOrchestra from coding agents.
 
 ## Citation
 

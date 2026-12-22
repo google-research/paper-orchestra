@@ -1,0 +1,22 @@
+{
+  "name": "paper-orchestra",
+  "description": "PaperOrchestra agent skills for Claude Code",
+  "owner": {
+    "name": "Google Cloud AI Research"
+  },
+  "plugins": [
+    {
+      "name": "paper-orchestra",
+      "displayName": "PaperOrchestra",
+      "source": "./",
+      "description": "Multi-agent framework that turns research ideas and experimental logs into submission-ready LaTeX papers.",
+      "category": "productivity",
+      "keywords": [
+        "paper-orchestra",
+        "research",
+        "latex",
+        "multi-agent"
+      ]
+    }
+  ]
+}

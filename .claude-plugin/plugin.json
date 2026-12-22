@@ -1,0 +1,21 @@
+{
+  "name": "paper-orchestra",
+  "version": "0.1.0",
+  "description": "Multi-agent framework that turns research ideas and experimental logs into submission-ready LaTeX papers.",
+  "author": {
+    "name": "Google Cloud AI Research",
+    "url": "https://github.com/google-research/paper-orchestra"
+  },
+  "homepage": "https://yiwen-song.github.io/paper_orchestra/",
+  "repository": "https://github.com/google-research/paper-orchestra",
+  "license": "Apache-2.0",
+  "keywords": [
+    "paper-orchestra",
+    "research",
+    "latex",
+    "multi-agent",
+    "literature-review",
+    "scientific-writing"
+  ],
+  "skills": "./skills/"
+}
