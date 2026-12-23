@@ -197,16 +197,36 @@ class HybridLiteratureAgent:
                     )
 
         self._safe_print(
-            f"   📊 Phase 1b: Semantic Scholar Enrichment (Rate-limited, sequential)..."
+            f"   📊 Phase 1b: Semantic Scholar Enrichment "
+            f"(MaxPool={min(self.max_workers, 10)})..."
         )
-        import time
 
+        unique_candidates = {}
         for item in all_candidates_with_tasks:
-            # wait 1s per query to avoid SS rate limits!
-            time.sleep(1.0)
-            self._enrich_and_register_paper(
-                item["cand"], item["task"], registry, cutoff_date
-            )
+            cand = item["cand"]
+            title = getattr(cand, "title", None) or cand.get("title")
+            if not title:
+                continue
+            norm_title = self._normalize_title(title)
+            if norm_title not in unique_candidates:
+                unique_candidates[norm_title] = item
+
+        with ThreadPoolExecutor(max_workers=min(self.max_workers, 10)) as executor:
+            futures = [
+                executor.submit(
+                    self._enrich_and_register_paper,
+                    item["cand"],
+                    item["task"],
+                    registry,
+                    cutoff_date,
+                )
+                for item in unique_candidates.values()
+            ]
+            for future in as_completed(futures):
+                try:
+                    future.result()
+                except Exception as exc:
+                    self._safe_print(f"      ❌ Semantic Scholar enrichment failed: {exc}")
 
     def _collect_search_tasks(self, outline: Dict) -> List[Dict]:
         tasks = []
