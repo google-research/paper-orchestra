@@ -16,6 +16,7 @@ import warnings
 import os
 import requests
 import time
+from functools import lru_cache
 from typing import List, Dict, Union, Optional
 from thefuzz import fuzz  # type: ignore
 import datetime
@@ -31,6 +32,9 @@ print(f"Semantic Scholar API key: {'Set' if S2_API_KEY else 'Not Set'}")
 # --- SEMANTIC SCHOLAR UTILS ---
 
 
+# Cache exact API lookups during a process. Literature tasks often return the
+# same paper through multiple search directions.
+@lru_cache(maxsize=1024)
 def s2_title_search(
     title_query: str, year_hint: int = None, cutoff_date: str = None
 ) -> Optional[Dict]:
