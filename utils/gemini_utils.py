@@ -17,7 +17,7 @@ import json
 from typing import Dict, Any
 
 from google import genai
-from google.genai import types  # type: ignore
+from google.genai import errors, types  # type: ignore
 import time
 import os
 import mimetypes
@@ -33,6 +33,40 @@ dotenv.load_dotenv(dot_file)
 
 _genai_client = None
 _genai_client_lock = threading.Lock()
+
+
+class ZeroSearchQuotaError(RuntimeError):
+    """Gemini reported a zero limit for Google Search grounding."""
+
+
+def _has_zero_search_quota(error: errors.ClientError) -> bool:
+    if error.code != 429:
+        return False
+
+    # Match the limit to its own metric, as one response can list several.
+    search_metric = r"(?<![a-z])(?:google_?)?(?:search|grounding)"
+    if re.search(
+        search_metric + r"[\w -]*,?[ \t]*\blimit:\s*0(?=,|\s|$)",
+        error.message or "",
+        re.I,
+    ):
+        return True
+    payload = error.details
+    if isinstance(payload, dict):
+        payload = payload.get("error", payload)
+    if not isinstance(payload, dict):
+        return False
+    for detail in payload.get("details") or []:
+        if not isinstance(detail, dict):
+            continue
+        for violation in detail.get("violations") or []:
+            if not isinstance(violation, dict):
+                continue
+            if str(violation.get("quotaValue")) == "0" and re.search(
+                search_metric, str(violation.get("quotaMetric", "")), re.I
+            ):
+                return True
+    return False
 
 
 def get_genai_client() -> genai.Client:
@@ -199,6 +233,16 @@ def call_gemini_with_contents(
             }
 
         except Exception as e:
+            if (
+                isinstance(e, errors.ClientError)
+                and any(
+                    getattr(tool, "google_search", None) is not None
+                    for tool in (generation_configs or {}).get("tools") or []
+                )
+                and _has_zero_search_quota(e)
+            ):
+                raise ZeroSearchQuotaError(e.message) from e
+
             error_msg = str(e)
             print(
                 f"Warning: Gemini API call failed on attempt {attempt + 1} of {max_retries}. Error: {error_msg}",

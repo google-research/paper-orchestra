@@ -25,7 +25,11 @@ from google.genai import types  # type: ignore
 from methods.prompts.literature_review_agent import (
     literature_review_agent_writter_prompt,
 )
-from utils.gemini_utils import call_gemini_with_contents, parse_gemini_latex_results
+from utils.gemini_utils import (
+    ZeroSearchQuotaError,
+    call_gemini_with_contents,
+    parse_gemini_latex_results,
+)
 from utils.scholar_utils import s2_title_search
 
 
@@ -128,6 +132,11 @@ class HybridLiteratureAgent:
         self._safe_print(
             f"\n✨ Final Count: {len(unique_papers_registry)} unique enriched papers retrieved."
         )
+        if search_tasks and not unique_papers_registry:
+            self._safe_print(
+                "⚠️ No citations were collected. Continuing with an empty references.bib. "
+                "Check Google Search grounding quota and Semantic Scholar results."
+            )
 
         # --- PHASE 2: ASSET GENERATION ---
         final_papers_list = list(unique_papers_registry.values())
@@ -174,11 +183,16 @@ class HybridLiteratureAgent:
 
         self._safe_print(f"   🔎 Phase 1a: Google Candidates Discovery (MaxPool=10)...")
         all_candidates_with_tasks = []
+        zero_search_quota = threading.Event()
 
         with ThreadPoolExecutor(max_workers=10) as executor:  # Fast for Google Search!
             future_to_task = {
                 executor.submit(
-                    self._process_search_task_google, task, outline, cutoff_date
+                    self._process_search_task_google,
+                    task,
+                    outline,
+                    cutoff_date,
+                    zero_search_quota,
                 ): task
                 for task in active_tasks
             }
@@ -195,6 +209,12 @@ class HybridLiteratureAgent:
                     self._safe_print(
                         f"      ❌ Google Search failed for '{task['focus'][:20]}...': {exc}"
                     )
+
+        if zero_search_quota.is_set():
+            self._safe_print(
+                "⚠️ Gemini reported a Google Search grounding limit of 0. "
+                "Skipping remaining searches. Check the project's grounding quota for this model."
+            )
 
         self._safe_print(
             f"   📊 Phase 1b: Semantic Scholar Enrichment (Rate-limited, sequential)..."
@@ -302,7 +322,12 @@ class HybridLiteratureAgent:
 
         return outline
 
-    def _process_search_task_google(self, task, outline, cutoff_date) -> list:
+    def _process_search_task_google(
+        self, task, outline, cutoff_date, zero_search_quota
+    ) -> list:
+        if zero_search_quota.is_set():
+            return []
+
         if task.get("search_type") == "targeted":
             self._safe_print(
                 f"   🎯 Targeted Search [{task['section']}]: '{task['focus']}'"
@@ -313,12 +338,15 @@ class HybridLiteratureAgent:
             )
 
         retry_count = 0
-        while retry_count < 3:
+        while retry_count < 3 and not zero_search_quota.is_set():
             try:
                 candidates = self._discover_candidates(task, outline, cutoff_date)
                 if candidates:
                     return candidates
                 retry_count += 1
+            except ZeroSearchQuotaError:
+                zero_search_quota.set()
+                return []
             except Exception as e:
                 retry_count += 1
         return []
