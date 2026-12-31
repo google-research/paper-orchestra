@@ -1,0 +1,370 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="studio-token" content="__STUDIO_TOKEN__" />
+    <title>PaperOrchestra Studio · Scientific writing</title>
+    <link rel="stylesheet" href="/assets/studio.css" />
+    <script src="/assets/studio.js" defer></script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="monogram">
+          <svg viewBox="0 0 36 36" fill="none">
+            <path
+              d="M8 8h8c4.4 0 8 2 8 7s-3.6 7-8 7h-3v6M13 8v14M24 25l5 3M6 29h14"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+            <path d="M26 7l3 3-3 3-3-3z" fill="currentColor" />
+          </svg>
+        </div>
+        <div><strong>PaperOrchestra</strong><span>STUDIO / RESEARCH</span></div>
+      </div>
+      <div class="side-group">WORKSPACE</div>
+      <nav>
+        <button id="nav-new" class="nav active">
+          <span class="navIcon">＋</span>New manuscript</button
+        ><button id="nav-runs" class="nav">
+          <span class="navIcon">▤</span>My runs<span
+            id="run-count"
+            class="navCount"
+            >0</span
+          >
+        </button>
+      </nav>
+      <div class="side-group">WRITING ENGINE</div>
+      <div class="engine">
+        <span class="signal"></span>
+        <div>
+          <b>Gemini 3.1 Pro / Flash</b><small>Configured API provider</small>
+        </div>
+      </div>
+      <div class="side-note">
+        <span>LOCAL WORKSPACE</span>
+        <p>
+          Files stay on this computer. Input materials are sent to the
+          configured model API.
+        </p>
+      </div>
+      <footer>
+        <a
+          href="https://github.com/google-research/paper-orchestra"
+          target="_blank"
+          rel="noreferrer"
+          >Original project ↗</a
+        ><span>Google Research · Apache 2.0</span>
+      </footer>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="crumb">
+          <span>Studio</span><span class="slash">/</span
+          ><b id="breadcrumb">New manuscript</b>
+        </div>
+        <div class="header-right">
+          <span class="live"><i></i> Local environment</span
+          ><span class="avatar">PO</span>
+        </div>
+      </header>
+      <main>
+        <section id="new-view">
+          <div class="hero">
+            <div>
+              <div class="eyebrow">
+                <span class="rule"></span> RESEARCH · WRITING · REVIEW
+              </div>
+              <h1>From experiment<br />to manuscript.</h1>
+              <p>
+                Organize your evidence, orchestrate specialized agents and track
+                the creation of a scientific manuscript.
+              </p>
+            </div>
+            <div class="hero-index">
+              <div>01 — 04</div>
+              <span>WORKFLOW STAGES</span
+              ><svg viewBox="0 0 172 55" fill="none">
+                <path
+                  d="M4 45h164M4 32h164M4 19h164M4 6h164"
+                  stroke="#cdd5d0"
+                  stroke-dasharray="2 4"
+                />
+                <path
+                  d="M5 45l30-20 26 7 28-18 30 9 48-17"
+                  stroke="#245a51"
+                  stroke-width="2"
+                />
+                <circle cx="167" cy="6" r="4" fill="#245a51" />
+              </svg>
+            </div>
+          </div>
+          <div class="layout">
+            <form id="research-form" class="main-column">
+              <div class="panel">
+                <div class="panel-heading">
+                  <div class="index">01</div>
+                  <div>
+                    <h2>Research context</h2>
+                    <p>
+                      Define the contribution the manuscript should communicate.
+                    </p>
+                  </div>
+                </div>
+                <label for="title"
+                  >Working title <span class="muted">optional</span></label
+                ><input
+                  id="title"
+                  placeholder="e.g., Efficient retrieval for long-context language models"
+                  maxlength="160"
+                />
+                <div class="input-heading">
+                  <label for="idea"
+                    >Research idea and methodology
+                    <span class="required">*</span></label
+                  ><label class="upload-text" for="idea-file"
+                    >Import .md or .txt</label
+                  ><input id="idea-file" type="file" accept=".md,.txt" hidden />
+                </div>
+                <textarea
+                  id="idea"
+                  rows="8"
+                  placeholder="Research problem, literature gap, aims, hypothesis, architecture and methodology…"
+                  required
+                  minlength="20"
+                ></textarea>
+                <div class="under">
+                  <span>Include contributions, RQs and known limitations.</span
+                  ><span id="idea-count">0 characters</span>
+                </div>
+              </div>
+              <div class="panel">
+                <div class="panel-heading">
+                  <div class="index">02</div>
+                  <div>
+                    <h2>Experimental evidence</h2>
+                    <p>Ground all claims in actual experimental results.</p>
+                  </div>
+                </div>
+                <div class="input-heading">
+                  <label for="experimental"
+                    >Logs and results <span class="required">*</span></label
+                  ><label class="upload-text" for="exp-file"
+                    >Import .md or .txt</label
+                  ><input
+                    id="exp-file"
+                    type="file"
+                    accept=".md,.txt,.csv,.json"
+                    hidden
+                  />
+                </div>
+                <textarea
+                  id="experimental"
+                  rows="9"
+                  placeholder="Datasets, splits, metrics, baselines, tables, configurations and ablation results…"
+                  required
+                  minlength="20"
+                ></textarea>
+                <div class="under">
+                  <span
+                    >Do not invent numbers; describe conditions and units.</span
+                  ><span id="exp-count">0 characters</span>
+                </div>
+                <div class="subsection">
+                  <h3>Available figures</h3>
+                  <p>
+                    Attach PNG, JPG or PDF figures with captions. You may also
+                    enable the optional plotting workflow.
+                  </p>
+                  <label for="figures" class="drop"
+                    ><span class="drop-icon">↥</span
+                    ><strong>Select figures</strong
+                    ><span>Up to 10 files · 10 MB per figure</span></label
+                  ><input
+                    type="file"
+                    id="figures"
+                    accept=".png,.jpg,.jpeg,.pdf"
+                    multiple
+                    hidden
+                  />
+                  <div id="figure-list"></div>
+                </div>
+              </div>
+              <label class="consent"
+                ><input type="checkbox" id="consent" required /><span
+                  >I authorize sending input materials to the configured model
+                  API and search queries to the literature search services. I
+                  understand that API charges may apply and all results require
+                  human review.</span
+                ></label
+              >
+              <div id="form-error" class="alert hidden" role="alert"></div>
+              <div class="action-footer">
+                <div>
+                  <strong>Ready to orchestrate?</strong
+                  ><span>Runs are stored locally.</span>
+                </div>
+                <button class="primary" id="start" type="submit">
+                  Start manuscript <span>→</span>
+                </button>
+              </div>
+            </form>
+            <div class="right-column">
+              <div class="panel compact">
+                <div class="label-kicker">CONFIGURATION</div>
+                <h2>Publication</h2>
+                <label for="template">LaTeX template</label
+                ><select id="template">
+                  <option value="cvpr2025">CVPR 2025</option>
+                  <option value="iclr2025">ICLR 2025</option></select
+                ><label for="model">Writer and reflection model</label
+                ><select id="model">
+                  <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro</option>
+                  <option value="gemini-3-flash-preview">
+                    Gemini 3 Flash
+                  </option></select
+                ><label for="plotting">Optional figure generation</label
+                ><select id="plotting">
+                  <option value="false">Disabled · use supplied figures</option>
+                  <option value="true">Enabled · plotting agent</option>
+                </select>
+                <div class="fineprint">
+                  Usage is billed by your configured model provider. Studio
+                  displays reported tokens, not a cost or budget estimate.
+                </div>
+              </div>
+              <div class="panel compact workflow">
+                <div class="label-kicker">ORCHESTRATION</div>
+                <h2>Writing workflow</h2>
+                <ol class="steps">
+                  <li>
+                    <span class="step-no">01</span>
+                    <div>
+                      <b>Planning</b
+                      ><small>Structure, contribution, strategy</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span class="step-no">02</span>
+                    <div>
+                      <b>Literature</b
+                      ><small>Scholarly search and references</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span class="step-no">03</span>
+                    <div>
+                      <b>Writing</b><small>Sections and LaTeX manuscript</small>
+                    </div>
+                  </li>
+                  <li>
+                    <span class="step-no">04</span>
+                    <div>
+                      <b>Review</b><small>Feedback, refinement and PDF</small>
+                    </div>
+                  </li>
+                </ol>
+                <div class="note">
+                  <strong>Scientific integrity</strong>
+                  <p>
+                    Verify references, metrics, claims and venue policies. This
+                    tool does not replace scientific review.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section id="runs-view" hidden>
+          <div class="hero small-hero">
+            <div>
+              <div class="eyebrow">
+                <span class="rule"></span> LOCAL ARCHIVE
+              </div>
+              <h1>My runs.</h1>
+              <p>Resume tracking, inspect logs and export your manuscripts.</p>
+            </div>
+            <button id="new-from-runs" class="primary">
+              New manuscript ＋
+            </button>
+          </div>
+          <div id="run-list" class="panel runs-list"></div>
+        </section>
+        <section id="detail-view" hidden>
+          <button class="back" id="back-to-runs">← All runs</button>
+          <div class="hero small-hero">
+            <div>
+              <div class="eyebrow"><span class="rule"></span> MANUSCRIPT</div>
+              <h1 id="detail-title">Run</h1>
+              <p id="detail-subtitle"></p>
+            </div>
+            <span id="detail-status" class="status-chip">Pending</span>
+          </div>
+          <div class="metrics">
+            <div class="metric">
+              <span>INPUT TOKENS</span><strong id="input-tokens">0</strong>
+            </div>
+            <div class="metric">
+              <span>OUTPUT TOKENS</span><strong id="output-tokens">0</strong>
+            </div>
+            <div class="metric">
+              <span>REPORTED LLM CALLS</span><strong id="call-count">0</strong>
+            </div>
+            <div class="metric">
+              <span>REFERENCES FOUND</span><strong id="references">—</strong>
+            </div>
+          </div>
+          <div class="detail-grid">
+            <div class="panel">
+              <div class="panel-heading">
+                <div class="index">01</div>
+                <div>
+                  <h2>Agent progress</h2>
+                  <p>Progress follows actual pipeline artifacts.</p>
+                </div>
+              </div>
+              <ol id="detail-steps" class="steps"></ol>
+              <div id="detail-note" class="note"></div>
+              <button class="secondary danger hidden" id="cancel">
+                Cancel run
+              </button>
+            </div>
+            <div class="panel log-panel">
+              <div class="panel-heading">
+                <div class="index">02</div>
+                <div>
+                  <h2>Execution log</h2>
+                  <p>Live output from the scientific pipeline.</p>
+                </div>
+              </div>
+              <pre id="logs">Pending registros...</pre>
+            </div>
+          </div>
+          <div class="panel preview-panel">
+            <div class="panel-heading">
+              <div class="index">03</div>
+              <div>
+                <h2>Manuscript preview</h2>
+                <p>Generated PDF and LaTeX sources, when available.</p>
+              </div>
+            </div>
+            <div id="preview-buttons"></div>
+            <div id="pdf-empty" class="empty">
+              <span>▤</span>
+              <h3>The PDF will appear here.</h3>
+              <p>After the first compilation, preview and download a draft.</p>
+            </div>
+            <iframe id="pdf" title="PDF preview" hidden></iframe>
+          </div>
+        </section>
+        <div class="footer">
+          PAPERORCHESTRA STUDIO <span>•</span> Local interface · Original
+          scientific pipeline
+        </div>
+      </main>
+    </div>
+  </body>
+</html>

@@ -157,6 +157,21 @@ def parse_gemini_json_latex_response(response_text: str) -> Dict[str, Any]:
     return json.dumps(result)
 
 
+def _report_studio_usage(response):
+    """Report only provider-returned usage when the optional Studio requests it."""
+    if os.environ.get("PAPER_ORCHESTRA_STUDIO_USAGE") != "1":
+        return
+    usage = getattr(response, "usage_metadata", None)
+    if usage is None:
+        return
+    prompt_tokens = getattr(usage, "prompt_token_count", None)
+    output_tokens = getattr(usage, "candidates_token_count", None)
+    if prompt_tokens is None or output_tokens is None:
+        return
+    reasoning_tokens = getattr(usage, "thoughts_token_count", None) or 0
+    print(f"Studio usage: input={prompt_tokens} output={output_tokens + reasoning_tokens}", flush=True)
+
+
 def call_gemini_with_contents(
     contents: types.Content,
     model_name: str,
@@ -181,6 +196,7 @@ def call_gemini_with_contents(
                 contents=contents,
                 config=types.GenerateContentConfig(**generation_configs),
             )
+            _report_studio_usage(response)
 
             if not response or not hasattr(response, "text") or response.text is None:
                 raise ValueError("Incomplete response from Gemini API or empty text")
@@ -315,6 +331,7 @@ def generate_image_with_gemini(
                 contents=[types.Part.from_text(text=prompt)],
                 config=types.GenerateContentConfig(**config_args),
             )
+            _report_studio_usage(response)
             if hasattr(response, "candidates") and response.candidates:
                 if (
                     len(response.candidates) > 0
