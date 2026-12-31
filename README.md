@@ -76,6 +76,21 @@ python paper_writing_cli.py \
 *   `--writer_model_name`: LLM for writer and literature agents.
 *   `--reflection_model_name`: LLM for reflection agents.
 
+### Optional PaperOrchestra Studio
+
+Studio is a redesigned, local-only web interface for the existing paper-writing CLI. It does not replace the Streamlit demo or change the scientific pipeline. It provides a clean research workspace, file uploads with captions, template/model selection, live stage logs, provider-reported token usage, run history, PDF preview, and LaTeX export. The site is bound to loopback and does not publish or email manuscripts automatically.
+
+After configuring the API credentials and LaTeX installation as described above:
+
+```bash
+pip install -r requirements-studio.txt
+python studio.py
+```
+
+Open `http://127.0.0.1:8511`. Each run is stored under `studio_runs/` (ignored by Git). Input materials are processed by the configured Gemini API and existing literature search workflow; API charges may apply. Token counts reflect usage metadata returned by the provider (including reported reasoning tokens); they are not a billing estimate or spending limit. Figure generation is optional. Browser reloads do not cancel active runs, but restarting the server does not resume a previous process. Review generated claims, references and layout before submission.
+
+Run the local API tests with `python -m unittest discover -s tests -p test_studio.py`. The tests mock the writing subprocess and make no model API calls.
+
 ### Interactive Demo
 
 We provide an interactive Streamlit demo for the paper generation pipeline. For instructions on how to run and use it, please refer to the [README.md](frontend/README.md) in the `frontend` directory.

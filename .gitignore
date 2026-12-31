@@ -5,3 +5,6 @@
 datasets/*
 paper_output*
 *.zip
+# Optional local Studio artifacts
+studio_runs/
+.venv/
