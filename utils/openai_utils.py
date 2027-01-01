@@ -47,7 +47,14 @@ def get_openai_client() -> OpenAI:
                 openai_api_key = os.environ.get("OPENAI_API_KEY")
                 if not openai_api_key:
                     raise ValueError("OPENAI_API_KEY must be set to use OpenAI models.")
-                _openai_client = OpenAI(api_key=openai_api_key)
+                raw_base_url = os.environ.get("OPENAI_BASE_URL")
+                client_kwargs = {"api_key": openai_api_key}
+                if raw_base_url is not None:
+                    # Explicit fallback prevents an empty OPENAI_BASE_URL in .env from overriding the SDK default.
+                    client_kwargs["base_url"] = (
+                        raw_base_url.strip() or "https://api.openai.com/v1"
+                    )
+                _openai_client = OpenAI(**client_kwargs)
     return _openai_client
 
 
@@ -129,7 +136,7 @@ def call_openai_models_with_content(
         try:
             messages = []
             if system_prompt:
-                role = "developer" if model_name.startswith(("o1", "o3")) else "system"
+                role = "developer" if model_name.startswith(("o1", "o3", "o4")) else "system"
                 messages.append({"role": role, "content": system_prompt})
 
             messages.append({"role": "user", "content": content})
