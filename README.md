@@ -36,6 +36,9 @@ Acting like an orchestrated team of specialized agents, it handles outline gener
     
     SEMANTIC_SCHOLAR_API_KEY=your_semantic_scholar_api_key
     OPENAI_API_KEY=your_openai_api_key
+    # Optional: custom OpenAI-compatible endpoint (set PAPER_ORCHESTRA_BACKEND=openai for non-GPT model names)
+    OPENAI_BASE_URL=
+    PAPER_ORCHESTRA_BACKEND=
     VERTEX_AI_PROJECT=your_vertex_ai_project
     VERTEX_AI_LOCATION=your_vertex_ai_location
     GEMINI_API_KEY=your_gemini_api_key

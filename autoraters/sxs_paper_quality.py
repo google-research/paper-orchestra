@@ -23,7 +23,7 @@ from google.genai import types
 import pymupdf  # type: ignore
 
 from utils.pdf_utils import load_paper
-from utils.llm_backend_utils import get_llm_parser
+from utils.llm_backend_utils import get_llm_parser, is_openai_model
 from utils.gemini_utils import call_gemini_with_contents
 from utils.openai_utils import call_openai_models_with_content
 from autoraters.prompts.sxs_quality_prompts import sxs_paper_quality_system_prompt
@@ -55,11 +55,7 @@ def rate_sxs_paper_quality(
 
     prompt_text = "Task: Compare the overall scientific contribution, technical depth, formatting, presentation, and writing quality of these two papers side by side."
 
-    is_openai = (
-        "gpt" in model_name.lower()
-        or "o1" in model_name.lower()
-        or "o3" in model_name.lower()
-    )
+    is_openai = is_openai_model(model_name)
 
     while (not succeed) and cur_try < max_retries:
         try:
